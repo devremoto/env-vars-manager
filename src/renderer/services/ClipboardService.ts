@@ -19,11 +19,19 @@ export class ClipboardService {
                  itemsToCopy.push({ ...v, isProtected: state.protectedVars.has(v.name) });
              } else {
                  // It's a folder
-                 const folderPath = [...state.explorerPath, state.selectedExplorerVar].join('_');
-                 const varsInFolder = state.allEnvVars.filter(ev => ev.name.startsWith(folderPath + '_') || ev.name === folderPath);
+                 const folderParts = state.selectedExplorerVar.includes('/')
+                     ? state.selectedExplorerVar.split('/').filter(p => !!p)
+                     : [...state.explorerPath, state.selectedExplorerVar].filter(p => !!p);
+                 const varsInFolder = state.allEnvVars
+                     .filter(ev => {
+                         const parts = splitVarName(ev.name);
+                         return folderParts.length > 0 && parts.length >= folderParts.length && folderParts.every((p, i) => parts[i] === p);
+                     })
+                     .map(ev => ({ ...ev, isProtected: state.protectedVars.has(ev.name) }));
                  if (varsInFolder.length > 0) {
-                     state.clipboard = { type: 'folder', data: { name: state.selectedExplorerVar, vars: varsInFolder } };
-                     showToast(`Copied folder "${state.selectedExplorerVar}" (${varsInFolder.length} items)`);
+                     const leafName = folderParts[folderParts.length - 1];
+                     state.clipboard = { type: 'folder', data: { name: leafName, path: folderParts.join('/'), vars: varsInFolder } };
+                     showToast(`Copied folder "${leafName}" (${varsInFolder.length} items)`);
                      return;
                  }
              }
@@ -62,18 +70,19 @@ export class ClipboardService {
                 else failCount++;
             }
         } else if (state.clipboard.type === 'folder') {
-            const { name, vars } = state.clipboard.data as { name: string, vars: EnvVar[] };
+            const { name, path, vars } = state.clipboard.data as { name?: string, path?: string, vars: EnvVar[] };
+            const targetFolder = name || (path ? path.split('/').filter(Boolean).pop() : '') || '';
             for (const v of vars) {
-                // For folders, we replace the folder name part with name_copy
+                const sep = v.name.includes(':') && !v.name.includes('__') ? ':' : '__';
                 const parts = splitVarName(v.name);
-                const folderIndex = parts.indexOf(name);
+                const folderIndex = targetFolder ? parts.indexOf(targetFolder) : -1;
                 if (folderIndex !== -1) {
-                    parts[folderIndex] = `${name}_copy`;
-                } else {
-                    // fallback if structure is different
+                    parts[folderIndex] = `${targetFolder}_copy`;
+                } else if (parts.length > 0) {
                     parts[0] = `${parts[0]}_copy`;
                 }
-                const newName = parts.join('_');
+                const candidate = parts.join(sep);
+                const newName = getVarById(candidate) ? this.generateCopyName(candidate) : candidate;
                 const result = await window.electronAPI.createEnvVar(newName, v.value, v.isSystem, v.isProtected);
                 if (result.success) successCount++;
                 else failCount++;
@@ -102,7 +111,8 @@ export class ClipboardService {
     // Special case for copying a whole folder in explorer view
     copyFolder(path: string, varsInFolder: EnvVar[]) {
         const varsWithProtection = varsInFolder.map(v => ({ ...v, isProtected: state.protectedVars.has(v.name) }));
-        state.clipboard = { type: 'folder', data: { path, vars: varsWithProtection } };
+        const leafName = path.split('/').filter(Boolean).pop() || path;
+        state.clipboard = { type: 'folder', data: { name: leafName, path, vars: varsWithProtection } };
         showToast(`Copied folder: ${path}`);
     }
 

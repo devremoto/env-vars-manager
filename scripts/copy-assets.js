@@ -36,4 +36,13 @@ if (fs.existsSync(rendererSrc)) {
   }
 }
 
+// Copy app icon for BrowserWindow taskbar/titlebar icon
+const iconSrc = path.join(__dirname, '..', 'build', 'icon.png');
+if (fs.existsSync(iconSrc)) {
+  if (!fs.existsSync(rendererDest)) {
+    fs.mkdirSync(rendererDest, { recursive: true });
+  }
+  fs.copyFileSync(iconSrc, path.join(rendererDest, 'icon.png'));
+}
+
 console.log('Assets copied successfully.');

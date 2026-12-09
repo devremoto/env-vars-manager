@@ -16,6 +16,7 @@ export class SystemProfileService {
     }
 
     static async setRegistryValue(name: string, value: string, isSystem: boolean): Promise<void> {
+        if (process.env.ENV_VARS_TEST_MODE === '1') return;
         return new Promise((resolve, reject) => {
             const targetKey = isSystem ? 'HKLM\\System\\CurrentControlSet\\Control\\Session Manager\\Environment' : 'HKCU\\Environment';
             const type = value.includes('%') ? 'REG_EXPAND_SZ' : 'REG_SZ';
@@ -42,10 +43,16 @@ export class SystemProfileService {
         });
     }
 
+    private static escapeRegExp(str: string): string {
+        return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+
     static updateShellProfile(path: string, name: string, value: string) {
+        if (process.env.ENV_VARS_TEST_MODE === '1') return;
         if (!fs.existsSync(path)) fs.writeFileSync(path, '', 'utf-8');
         let content = fs.readFileSync(path, 'utf-8');
-        const exportRegex = new RegExp(`^export\\s+${name}=.*$`, 'm');
+        const escapedName = this.escapeRegExp(name);
+        const exportRegex = new RegExp(`^export\\s+${escapedName}=.*$`, 'm');
         const newLine = `export ${name}="${value}"`;
         
         if (exportRegex.test(content)) {
@@ -57,9 +64,11 @@ export class SystemProfileService {
     }
 
     static removeFromShellProfile(path: string, name: string) {
+        if (process.env.ENV_VARS_TEST_MODE === '1') return;
         if (!fs.existsSync(path)) return;
         let content = fs.readFileSync(path, 'utf-8');
-        const exportRegex = new RegExp(`^export\\s+${name}=.*$\\r?\\n?`, 'gm');
+        const escapedName = this.escapeRegExp(name);
+        const exportRegex = new RegExp(`^export\\s+${escapedName}=.*$\\r?\\n?`, 'gm');
         if (exportRegex.test(content)) {
             content = content.replace(exportRegex, '');
             fs.writeFileSync(path, content, 'utf-8');

@@ -364,11 +364,14 @@
                     <input type="text" id="history-search" class="form-input"
                         style="flex: 1;" placeholder="Search logs..." />
                     <select id="history-op-filter" class="form-input"
-                        style="width: 100px;"><option value>All</option><option
+                        style="width: 110px;"><option value>All</option><option
                             value="CREATE">Add</option><option
                             value="UPDATE">Update</option><option
                             value="DELETE">Del</option><option
-                            value="OPTIMIZE">Opt</option></select>
+                            value="RESTORE">Restore</option><option
+                            value="OPTIMIZE">Opt</option><option
+                            value="PROTECT">Protect</option><option
+                            value="UNPROTECT">Unprotect</option></select>
                     <input type="date" id="history-day-input" class="form-input"
                         style="width: 150px;"
                         title="Select a day to delete all logs" />
@@ -381,11 +384,11 @@
                 </div>
                 <div class="modal-body" style="padding: 0;">
                     <div class="history-grid-header"
-                        style="display:grid; grid-template-columns: 40px 60px 140px 130px 1fr 100px; gap:12px; padding:12px 24px; border-bottom:1px solid var(--border-default); background:var(--bg-tertiary); font-size:11px; font-weight:600; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em; align-items:center;">
+                        style="display:grid; grid-template-columns: 40px 60px 140px 130px 1fr 140px; gap:12px; padding:12px 24px; border-bottom:1px solid var(--border-default); background:var(--bg-tertiary); font-size:11px; font-weight:600; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em; align-items:center;">
                         <input type="checkbox" id="history-select-all" />
-                        <span>Op</span>
-                        <span>Variable Name</span>
-                        <span>Timestamp</span>
+                        <span class="history-sort-col" data-sort="operation" style="cursor:pointer;">Op <span class="sort-icon">↕</span></span>
+                        <span class="history-sort-col" data-sort="variable_name" style="cursor:pointer;">Variable Name <span class="sort-icon">↕</span></span>
+                        <span class="history-sort-col" data-sort="timestamp" style="cursor:pointer;">Timestamp <span class="sort-icon">↕</span></span>
                         <span>Recent Changes</span>
                         <span style="text-align:right;">Actions</span>
                     </div>

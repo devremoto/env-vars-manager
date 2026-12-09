@@ -118,7 +118,7 @@ export class Explorer {
         this.explorerContent.addEventListener('contextmenu', (e) => {
             if (!(e.target as HTMLElement).closest('.explorer-tile')) {
                 const currentFolderPath = state.explorerPath.join('/');
-                (window as any).contextMenu.show(e, currentFolderPath, false, false, true);
+                (window as any).showContextMenu(e, currentFolderPath, false, false, true);
             }
         });
     }
@@ -795,7 +795,7 @@ export class Explorer {
             } else {
                 const isUrl = isUrlLike(raw);
                 if (isUrl) {
-                    window.electronAPI.openPath(raw);
+                    window.electronAPI.openUrl(raw);
                 } else {
                     const isFile = raw.includes('.') || raw.endsWith('.txt') || (raw.includes('\\') && raw.split('\\').pop()!.includes('.'));
                     if (isFile) window.electronAPI.showItemInFolder(raw);

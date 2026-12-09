@@ -27,7 +27,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     windowClose: () => ipcRenderer.invoke('window-close'),
     checkIsAdmin: () => ipcRenderer.invoke('check-is-admin'),
     openCmd: (varName: string) => ipcRenderer.invoke('open-cmd', varName),
-    optimizeVar: (name: string, value: string) => ipcRenderer.invoke('optimize-var', name, value),
+    optimizeVar: (name: string, value: string, previewOnly?: boolean) => ipcRenderer.invoke('optimize-var', name, value, previewOnly),
     getVarHistory: (varName?: string) => ipcRenderer.invoke('get-var-history', varName),
     restoreVar: (historyId: string) => ipcRenderer.invoke('restore-var', historyId),
     deleteHistory: (ids: string[]) => ipcRenderer.invoke('delete-history', ids),

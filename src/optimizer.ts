@@ -19,26 +19,26 @@ export function optimizeValue(name: string, value: string, currentVars: Record<s
 
     const optimizedPaths = paths.map(originalPath => {
         let currentPath = originalPath.trim();
-        let bestMatch = { name: '', length: 0 };
+        let bestMatch = { name: '', trimLen: 0 };
 
         for (const [vName, vValue] of sortedVars) {
-            const normalizedVValue = normalizePath(vValue);
+            const trimmedVValue = vValue.replace(/[\\/]+$/, '');
+            const normalizedVValue = normalizePath(trimmedVValue);
             const normalizedCurrent = normalizePath(currentPath);
 
-            if (normalizedCurrent.startsWith(normalizedVValue)) {
-                const remainder = currentPath.substring(vValue.length);
+            if (normalizedVValue.length > 0 && normalizedCurrent.startsWith(normalizedVValue)) {
+                const remainder = currentPath.substring(trimmedVValue.length);
                 if (remainder.startsWith('\\') || remainder.startsWith('/') || remainder === '') {
-                    if (vValue.length > bestMatch.length) {
-                        bestMatch = { name: vName, length: vValue.length };
+                    if (trimmedVValue.length > bestMatch.trimLen) {
+                        bestMatch = { name: vName, trimLen: trimmedVValue.length };
                     }
                 }
             }
         }
 
         if (bestMatch.name) {
-            const vValue = currentVars[bestMatch.name];
-            const remainder = currentPath.substring(vValue.length);
-            return `%${bestMatch.name}%${remainder}`;
+            const remainder = currentPath.substring(bestMatch.trimLen);
+            return isWindows ? `%${bestMatch.name}%${remainder}` : `$${bestMatch.name}${remainder}`;
         }
 
         return currentPath;

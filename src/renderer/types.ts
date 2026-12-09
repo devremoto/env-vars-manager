@@ -23,12 +23,12 @@ export interface ElectronAPI {
     windowMaximize: () => void;
     windowClose: () => void;
     checkIsAdmin: () => Promise<boolean>;
-    optimizeVar: (name: string, value: string) => Promise<{ original: string; optimized: string; savings: number }>;
+    optimizeVar: (name: string, value: string, previewOnly?: boolean) => Promise<{ success?: boolean; original: string; optimized: string; savings: number; error?: string }>;
     getVarHistory: (name?: string) => Promise<any[]>;
     restoreVar: (historyId: string) => Promise<{ success: boolean; error?: string }>;
     deleteHistory: (ids: string[]) => Promise<{ success: boolean; error?: string }>;
     deleteHistoryByDay: (dayISO: string) => Promise<{ success: boolean; count: number; error?: string }>;
-    getOsVars: () => Promise<Record<string, string>>;
+    getOsVars: () => Promise<Record<string, Record<string, string>>>;
     onEnvUpdated: (callback: (...args: any[]) => void) => void;
 }
 

@@ -1,0 +1,141 @@
+name: Release Multi-OS
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Create/update a GitHub Release with the built installers"
+        type: boolean
+        default: false
+      draft:
+        description: "Publish as draft release (only used if publish_release is true)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            build_cmd: npx electron-builder --win --x64 --publish never
+          - name: macos-arm64
+            os: macos-latest
+            build_cmd: npx electron-builder --mac --arm64 --publish never
+          - name: macos-x64
+            os: macos-15-intel
+            build_cmd: npx electron-builder --mac --x64 --publish never
+          - name: linux-x64
+            os: ubuntu-latest
+            build_cmd: npx electron-builder --linux --x64 --publish never
+
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: false
+      CSC_FOR_PULL_REQUEST: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate application icons
+        run: node scripts/generate-icon.js
+
+      - name: Compile TypeScript & copy assets
+        run: npm run prebuild
+
+      - name: Package installer (${{ matrix.name }})
+        run: ${{ matrix.build_cmd }}
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.name }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            release/*.exe
+            !release/__uninstaller*
+            release/*.dmg
+            release/*.zip
+            release/*.AppImage
+            release/*.deb
+            release/*.blockmap
+            release/latest*.yml
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: always() && (needs.build.result == 'success' || needs.build.result == 'failure') && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all OS installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: installers-*
+          path: dist-release
+          merge-multiple: true
+
+      - name: Verify at least one installer was built
+        run: |
+          ls -lh dist-release
+          COUNT=$(find dist-release -maxdepth 1 -type f \( -name "*.exe" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" \) | wc -l)
+          if [ "$COUNT" -eq 0 ]; then
+            echo "No installers found to publish."
+            exit 1
+          fi
+
+      - name: Generate SHA256 checksums
+        working-directory: dist-release
+        run: |
+          sha256sum *.exe *.dmg *.zip *.AppImage *.deb 2>/dev/null > SHA256SUMS.txt || true
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${{ github.ref_name }}"
+            DRAFT_FLAG=""
+          else
+            VERSION=$(node -p "require('./package.json').version")
+            TAG="v${VERSION}"
+            if [[ "${{ inputs.draft }}" == "true" ]]; then
+              DRAFT_FLAG="--draft"
+            else
+              DRAFT_FLAG=""
+            fi
+          fi
+
+          echo "Publishing release for tag: $TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-release/* --clobber
+          else
+            gh release create "$TAG" dist-release/* \
+              --title "Environment Variables Manager ${TAG}" \
+              --generate-notes \
+              $DRAFT_FLAG
+          fi

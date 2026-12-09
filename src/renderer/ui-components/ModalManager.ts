@@ -1,5 +1,5 @@
 import { state } from '../state.js';
-import { $, escapeHtml, truncate, getVarById, showToast, showLoading, isPathLike, handleCopyFeedback, splitVarName, isProtected, getMaskedValue } from '../utils.js';
+import { $, escapeHtml, truncate, getVarById, showToast, showLoading, isPathLike, handleCopyFeedback, splitVarName, isProtected, getMaskedValue, SENSITIVE_KEYWORDS } from '../utils.js';
 import { EnvVar } from '../types.js';
 import { actionService } from '../services/ActionService.js';
 import { groupingService } from '../services/GroupingService.js';
@@ -63,12 +63,14 @@ export class ModalManager {
 
         window.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
+                const active = document.activeElement as HTMLElement | null;
+                if (active && active.tagName === 'BUTTON') return;
+
                 // Determine which modal is active and confirm
                 if (this.confirmOverlay.classList.contains('active')) {
                     this.confirmActionBtn.click();
                 } else if (this.modalOverlay.classList.contains('active')) {
                     // Check if we're in the value textarea where Enter means newline
-                    const active = document.activeElement as HTMLElement;
                     if (active !== this.varValueInput) {
                         this.handleEditSave();
                     }
@@ -78,8 +80,13 @@ export class ModalManager {
                     $('optimize-apply').click();
                 }
             } else if (e.key === 'Escape') {
-                // Global escape to close active modal
+                // Global escape to close topmost active modal
                 if (this.confirmOverlay.classList.contains('active')) this.closeConfirmModal();
+                else if ($('import-help-overlay')?.classList.contains('active')) $('import-help-overlay').classList.remove('active');
+                else if ($('import-review-modal-overlay')?.classList.contains('active')) $('import-review-modal-overlay').classList.remove('active');
+                else if ($('import-modal-overlay')?.classList.contains('active')) $('import-modal-overlay').classList.remove('active');
+                else if ($('script-export-overlay')?.classList.contains('active')) $('script-export-overlay').classList.remove('active');
+                else if ($('view-value-overlay')?.classList.contains('active')) $('view-value-overlay').classList.remove('active');
                 else if (this.modalOverlay.classList.contains('active')) this.closeEditModal();
                 else if (this.groupModalOverlay.classList.contains('active')) this.closeGroupModal();
                 else if (this.optimizeOverlay.classList.contains('active')) this.closeOptimizeModal();
@@ -114,12 +121,14 @@ export class ModalManager {
         (window as any).modalManager = this;
     }
 
-    openEditModal(v?: EnvVar) {
+    openEditModal(v?: EnvVar, prefillName?: string) {
         state.editingVar = v || null;
         this.modalTitle.textContent = v ? 'Edit Variable' : 'Create Variable';
         this.modalSaveBtn.textContent = v ? 'Save Changes' : 'Create';
 
-        const isProtected = v ? state.protectedVars.has(v.name) : false;
+        const initialName = v ? v.name : (prefillName || '');
+        const autoSensitive = !v && SENSITIVE_KEYWORDS.some(k => initialName.toUpperCase().includes(k));
+        const isProtectedVar = v ? isProtected(v.name) : autoSensitive;
 
         // Always reset UI state first — prevents bleed from previous open
         this.varValueInput.style.display = 'block';
@@ -130,6 +139,8 @@ export class ModalManager {
         if (multiContainer) {
             multiContainer.style.display = 'none';
             multiContainer.innerHTML = '';
+            multiContainer.style.opacity = '1';
+            multiContainer.style.pointerEvents = 'auto';
         }
 
         const maskReset = document.getElementById('var-value-mask') as HTMLElement;
@@ -140,9 +151,9 @@ export class ModalManager {
         let displayValue = v ? v.value : '';
         const isMulti = displayValue.includes(';') && isPathLike(displayValue);
 
-        this.varNameInput.value = v ? v.name : '';
+        this.varNameInput.value = initialName;
         this.varValueInput.value = displayValue;
-        this.varProtectedInput.checked = isProtected;
+        this.varProtectedInput.checked = isProtectedVar;
         this.varNameInput.disabled = false; // Allow rename
 
         if (isMulti && multiContainer) {
@@ -150,7 +161,7 @@ export class ModalManager {
             multiContainer.style.display = 'flex';
 
             const parts = displayValue.split(';').map(p => p.trim()).filter(p => !!p);
-            parts.forEach((p, idx) => {
+            parts.forEach((p) => {
                 const row = document.createElement('div');
                 row.className = 'multi-value-row';
                 row.style.display = 'flex';
@@ -161,7 +172,7 @@ export class ModalManager {
                 `;
                 row.querySelector('.btn-remove')?.addEventListener('click', () => {
                     row.remove();
-                    if (multiContainer.children.length === 0) {
+                    if (multiContainer.querySelectorAll('.multi-value-row').length === 0) {
                         multiContainer.style.display = 'none';
                         this.varValueInput.style.display = 'block';
                         this.varValueInput.value = '';
@@ -184,22 +195,30 @@ export class ModalManager {
                     <input type="text" class="form-input multi-val-field" placeholder="Enter path..." style="flex:1;" />
                     <button class="btn-icon btn-remove" title="Remove" style="color:var(--error-color);"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
                 `;
-                row.querySelector('.btn-remove')?.addEventListener('click', () => row.remove());
+                row.querySelector('.btn-remove')?.addEventListener('click', () => {
+                    row.remove();
+                    if (multiContainer.querySelectorAll('.multi-value-row').length === 0) {
+                        multiContainer.style.display = 'none';
+                        this.varValueInput.style.display = 'block';
+                        this.varValueInput.value = '';
+                    }
+                });
                 multiContainer.insertBefore(row, addBtn);
                 (row.querySelector('input') as HTMLInputElement).focus();
             };
             multiContainer.appendChild(addBtn);
         }
 
-        // Show/hide the value mask for protected vars
-        let revealed = false;
+        // Show/hide the value mask for protected vars (only mask when editing existing value)
+        let revealed = !v;
+        let userToggledProtect = false;
         const applyMask = () => {
             const currentlyProtected = this.varProtectedInput.checked;
-            const masked = currentlyProtected && !revealed;
+            const masked = !!v && currentlyProtected && !revealed;
             const m = document.getElementById('var-value-mask') as HTMLElement;
             const rb = document.getElementById('btn-modal-reveal') as HTMLElement;
             if (m) m.style.display = masked ? 'flex' : 'none';
-            if (rb) rb.style.display = currentlyProtected ? 'block' : 'none';
+            if (rb) rb.style.display = (!!v && currentlyProtected) ? 'block' : 'none';
 
             this.varValueInput.readOnly = masked;
             this.varValueInput.style.opacity = masked ? '0' : '1';
@@ -221,13 +240,26 @@ export class ModalManager {
             liveReveal.onclick = (e) => { e.stopPropagation(); toggleReveal(); };
         }
 
+        // Auto-detect sensitive variable names while typing a new variable
+        this.varNameInput.oninput = !v ? () => {
+            if (userToggledProtect) return;
+            const upper = this.varNameInput.value.toUpperCase();
+            this.varProtectedInput.checked = SENSITIVE_KEYWORDS.some(k => upper.includes(k));
+        } : null;
+
         // When protection checkbox changes, recompute mask
-        this.varProtectedInput.onchange = () => { applyMask(); };
+        this.varProtectedInput.onchange = () => {
+            userToggledProtect = true;
+            applyMask();
+        };
 
         this.modalOverlay.classList.add('active');
         setTimeout(() => {
-            if (isProtected) {
+            if (v && isProtectedVar) {
                 document.getElementById('btn-modal-reveal')?.focus();
+            } else if (!v) {
+                this.varNameInput.focus();
+                this.varNameInput.setSelectionRange(this.varNameInput.value.length, this.varNameInput.value.length);
             } else {
                 this.varValueInput.focus();
             }
@@ -235,17 +267,12 @@ export class ModalManager {
     }
 
     openCloneModal(v: EnvVar) {
-        // Clone: pre-fill with the original values but as a NEW variable (no editingVar set)
-        state.editingVar = null;
+        // Clone: pre-fill with the original values as a NEW variable (resetting all modal state first)
+        this.openEditModal(undefined, v.name + '_copy');
         this.modalTitle.textContent = 'Clone Variable';
         this.modalSaveBtn.textContent = 'Create Clone';
-
-        this.varNameInput.value = v.name + '_copy';
         this.varValueInput.value = v.value;
-        this.varProtectedInput.checked = state.protectedVars.has(v.name);
-
-        this.varNameInput.disabled = false; // Allow renaming the clone
-        this.modalOverlay.classList.add('active');
+        this.varProtectedInput.checked = isProtected(v.name) || SENSITIVE_KEYWORDS.some(k => v.name.toUpperCase().includes(k));
         this.varNameInput.focus();
         this.varNameInput.select();
     }
@@ -256,6 +283,8 @@ export class ModalManager {
         // Always clean up — so next open starts fresh
         this.varValueInput.readOnly = false;
         this.varValueInput.style.opacity = '1';
+        this.varValueInput.style.display = 'block';
+        this.varNameInput.oninput = null;
         this.varProtectedInput.onchange = null;
         const mask = document.getElementById('var-value-mask') as HTMLElement;
         const revealBtn = document.getElementById('btn-modal-reveal') as HTMLElement;
@@ -265,7 +294,7 @@ export class ModalManager {
 
     private async handleEditSave() {
         const name = this.varNameInput.value.trim();
-        const isProtected = this.varProtectedInput.checked;
+        const isProtectedChecked = this.varProtectedInput.checked;
         const multiContainer = $('modal-multi-value-container');
 
         let value = '';
@@ -282,13 +311,9 @@ export class ModalManager {
         }
 
         const isSystem = state.editingVar ? !!state.editingVar.isSystem : false;
-        const success = await actionService.saveVariable(name, value, isSystem);
+        const success = await actionService.saveVariable(name, value, isSystem, isProtectedChecked);
         if (success) {
-            if (isProtected) {
-                await window.electronAPI.protectVars([name], true);
-            } else {
-                await window.electronAPI.protectVars([name], false);
-            }
+            await window.electronAPI.protectVars([name], isProtectedChecked);
             this.closeEditModal();
             await actionService.loadEnvVars(true);
         }
@@ -370,9 +395,8 @@ export class ModalManager {
 
         showLoading(true);
         try {
-            const result = await (window as any).electronAPI.optimizeVar(name, v.value);
-            if (result.success && result.savings > 0) {
-                // Use IDs from the more detailed modal at line 740
+            const result = await window.electronAPI.optimizeVar(name, v.value, true);
+            if (result.success !== false && result.savings > 0) {
                 const origEl = $('optimize-original');
                 const newEl = $('optimize-new');
                 const origCountEl = $('optimize-original-count');
@@ -389,8 +413,8 @@ export class ModalManager {
                 const percent = Math.round((result.savings / v.value.length) * 100);
                 if (redPercEl) redPercEl.textContent = percent.toString();
 
-                // Store for apply
-                (this as any)._currentOptimizeVar = { name, value: result.optimized };
+                // Store original value so Apply performs a clean single optimize operation
+                (this as any)._currentOptimizeVar = { name, originalValue: v.value, value: result.optimized };
 
                 this.optimizeOverlay.classList.add('active');
             } else {
@@ -409,11 +433,19 @@ export class ModalManager {
 
     private async handleOptimizeApply() {
         const data = (this as any)._currentOptimizeVar;
-        if (data && data.name && data.value) {
-            const success = await actionService.saveVariable(data.name, data.value);
-            if (success) {
-                showToast(`Optimized ${data.name} successfully`);
-                this.closeOptimizeModal();
+        if (data && data.name && data.originalValue !== undefined) {
+            showLoading(true, `Optimizing ${data.name}...`);
+            try {
+                const result = await window.electronAPI.optimizeVar(data.name, data.originalValue, false);
+                if (result.success !== false) {
+                    showToast(`Optimized ${data.name} successfully`);
+                    this.closeOptimizeModal();
+                    await actionService.loadEnvVars(true);
+                } else {
+                    showToast(result.error || 'Failed to optimize variable', 'error');
+                }
+            } finally {
+                showLoading(false);
             }
         }
     }
@@ -493,10 +525,17 @@ export class ModalManager {
             const p = prefix ? `${prefix}${separator}` : '';
 
             let workingName = origName;
-            if (options.stripPrefix && workingName.startsWith(options.stripPrefix)) {
-                workingName = workingName.substring(options.stripPrefix.length);
-                if (workingName.startsWith('__')) workingName = workingName.substring(2);
-                else if (workingName.startsWith(':')) workingName = workingName.substring(1);
+            if (options.stripPrefix) {
+                const stripParts = splitVarName(options.stripPrefix);
+                const origParts = splitVarName(origName);
+                if (stripParts.length > 0 && origParts.length > stripParts.length && stripParts.every((seg, i) => origParts[i] === seg)) {
+                    const origSep = origName.includes(':') && !origName.includes('__') ? ':' : '__';
+                    workingName = origParts.slice(stripParts.length).join(origSep);
+                } else if (workingName.startsWith(options.stripPrefix)) {
+                    workingName = workingName.substring(options.stripPrefix.length);
+                    if (workingName.startsWith('__')) workingName = workingName.substring(2);
+                    else if (workingName.startsWith(':')) workingName = workingName.substring(1);
+                }
             }
 
             const baseName = doReplace ? splitVarName(workingName).join(separator) : workingName;
@@ -527,9 +566,9 @@ export class ModalManager {
                 const blurStyle = isRevealed ? '' : 'filter:blur(3px); opacity:0.5;';
 
                 item.innerHTML = `
-                    <input type="checkbox" checked class="import-new-check" data-original-name="${v.name}" />
+                    <input type="checkbox" checked class="import-new-check" data-original-name="${escapeHtml(v.name)}" />
                     <div style="flex:1">
-                        <strong>${finalName}</strong>: <span class="review-val" style="${blurStyle}">${displayVal}</span>
+                        <strong>${escapeHtml(finalName)}</strong>: <span class="review-val" style="${blurStyle}">${displayVal}</span>
                     </div>
                 `;
                 newList.appendChild(item);
@@ -551,9 +590,9 @@ export class ModalManager {
                 const blurStyle = isRevealed ? '' : 'filter:blur(3px); opacity:0.5;';
 
                 item.innerHTML = `
-                    <input type="checkbox" checked class="import-overwrite-check" data-original-name="${v.name}" />
+                    <input type="checkbox" checked class="import-overwrite-check" data-original-name="${escapeHtml(v.name)}" />
                     <div style="flex:1">
-                        <div style="font-weight:bold; font-size:12px; color:var(--warning)">${finalName}</div>
+                        <div style="font-weight:bold; font-size:12px; color:var(--warning)">${escapeHtml(finalName)}</div>
                         <div style="font-size:11px; opacity:0.8; margin-top: 2px" class="review-val">
                            <span style="${blurStyle}">New: ${displayVal}</span>
                         </div>
@@ -570,10 +609,10 @@ export class ModalManager {
         overlay.classList.add('active');
 
         if (btnReveal) {
+            btnReveal.textContent = '👁️ Reveal Values';
             btnReveal.onclick = () => {
                 isRevealed = !isRevealed;
-                const label = $('import-review-reveal-label');
-                if (label) label.textContent = isRevealed ? 'Hide' : 'Reveal';
+                btnReveal.textContent = isRevealed ? '🙈 Hide Values' : '👁️ Reveal Values';
                 renderLists();
             };
         }
@@ -615,13 +654,13 @@ export class ModalManager {
                 const { importService } = await import('../services/ImportService.js');
                 await importService.processImport(toImport);
 
-                // If it's a move, delete original variables
+                // If it's a move, delete original variables respecting their scope
                 if (shouldDelete && originalNamesToDelete.length > 0) {
-                    // Filter out names that are same as target (no-op move)
                     const actualDelete = originalNamesToDelete.filter(old => !toImport.some(nt => nt.name === old));
-                    if (actualDelete.length > 0) {
-                        await window.electronAPI.deleteVars(actualDelete, false);
-                    }
+                    const userDel = actualDelete.filter(n => !getVarById(n)?.isSystem);
+                    const sysDel = actualDelete.filter(n => !!getVarById(n)?.isSystem);
+                    if (userDel.length > 0) await window.electronAPI.deleteVars(userDel, false);
+                    if (sysDel.length > 0) await window.electronAPI.deleteVars(sysDel, true);
                 }
 
                 if (shouldGroup || options.mode === 'copy-group' || options.mode === 'move' || (shouldDelete && prefix)) {
@@ -638,7 +677,25 @@ export class ModalManager {
         };
     }
 
+    private parseHistoryTimestamp(ts: string): Date {
+        if (!ts) return new Date(0);
+        if (ts.includes('T') || ts.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(ts)) {
+            return new Date(ts);
+        }
+        return new Date(ts.replace(' ', 'T') + 'Z');
+    }
+
+    private toLocalDayISO(d: Date): string {
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+    }
+
+    private currentHistoryVarName: string | undefined = undefined;
+
     async openHistoryModal(varName?: string) {
+        this.currentHistoryVarName = varName;
         const overlay = $('history-overlay');
         const list = $('history-list');
         const title = $('history-modal-title');
@@ -693,7 +750,7 @@ export class ModalManager {
                     const res = await window.electronAPI.deleteHistoryByDay(dayISO);
                     if (res.success) {
                         showToast(`Deleted ${res.count} entr${res.count === 1 ? 'y' : 'ies'} from ${dateLabel}`);
-                        this.historyData = this.historyData.filter(h => new Date(h.timestamp).toISOString().slice(0, 10) !== dayISO);
+                        this.historyData = await window.electronAPI.getVarHistory(this.currentHistoryVarName);
                         this.historySelectedIds.clear();
                         this.renderHistory();
                     } else {
@@ -780,8 +837,8 @@ export class ModalManager {
             let vB = b[this.historySortBy] || '';
 
             if (this.historySortBy === 'timestamp') {
-                vA = new Date(vA).getTime();
-                vB = new Date(vB).getTime();
+                vA = this.parseHistoryTimestamp(vA).getTime();
+                vB = this.parseHistoryTimestamp(vB).getTime();
             } else {
                 vA = String(vA).toLowerCase();
                 vB = String(vB).toLowerCase();
@@ -806,8 +863,9 @@ export class ModalManager {
             const isSelected = this.historySelectedIds.has(item.id);
             if (isSelected) row.style.background = 'rgba(124, 106, 255, 0.05)';
 
-            const timestamp = new Date(item.timestamp).toLocaleString();
-            const dayISO = new Date(item.timestamp).toISOString().slice(0, 10);
+            const parsedDate = this.parseHistoryTimestamp(item.timestamp);
+            const timestamp = parsedDate.toLocaleString();
+            const dayISO = this.toLocalDayISO(parsedDate);
             const opColor = item.operation === 'CREATE' ? 'var(--success)' :
                 (item.operation === 'DELETE' ? 'var(--error)' :
                     (item.operation === 'PROTECT' || item.operation === 'UNPROTECT' ? 'var(--warning)' : 'var(--accent-primary)'));
@@ -870,7 +928,7 @@ export class ModalManager {
                 <span><input type="checkbox" class="history-item-check" data-id="${item.id}" ${isSelected ? 'checked' : ''} /></span>
                 <span style="color:${opColor}; font-weight:600; font-size:11px;">${item.operation}</span>
                 <div style="display:flex; align-items:center; overflow:hidden;">
-                    <span style="font-weight:500; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${item.variable_name}">${item.variable_name}</span>
+                    <span style="font-weight:500; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHtml(item.variable_name)}">${escapeHtml(item.variable_name)}</span>
                     ${protectionBadge}
                 </div>
                 <span style="font-size:11px; color:var(--text-muted);">${timestamp}</span>
@@ -916,12 +974,12 @@ export class ModalManager {
             });
 
             row.querySelector('.btn-history-delete-day')?.addEventListener('click', async () => {
-                const dateLabel = new Date(item.timestamp).toLocaleDateString();
+                const dateLabel = parsedDate.toLocaleDateString();
                 this.openConfirmModal(`Delete all history entries from ${dateLabel}?`, async () => {
                     const res = await window.electronAPI.deleteHistoryByDay(dayISO);
                     if (res.success) {
                         showToast(`Deleted ${res.count} entr${res.count === 1 ? 'y' : 'ies'} from ${dateLabel}`);
-                        this.historyData = this.historyData.filter(h => new Date(h.timestamp).toISOString().slice(0, 10) !== dayISO);
+                        this.historyData = await window.electronAPI.getVarHistory(this.currentHistoryVarName);
                         this.historySelectedIds.clear();
                         this.renderHistory();
                     } else {
@@ -1015,15 +1073,15 @@ export class ModalManager {
         title.textContent = v.name;
         nameLabel.textContent = `Value of ${v.name}`;
 
-        const isProtected = state.protectedVars.has(v.name);
-        const displayValue = isProtected ? '********' : v.value;
+        const isProtectedVar = isProtected(v.name);
+        const displayValue = isProtectedVar ? '********' : v.value;
 
         copyBtn.onclick = (e) => {
             navigator.clipboard.writeText(v.value);
             handleCopyFeedback(e.currentTarget as HTMLButtonElement);
         };
 
-        if (v.value.includes(';') && isPathLike(v.value)) {
+        if (!isProtectedVar && v.value.includes(';') && isPathLike(v.value)) {
             content.style.display = 'none';
             gridContainer.style.display = 'flex';
             grid.innerHTML = '';
@@ -1108,47 +1166,45 @@ export class ModalManager {
                                 <input type="checkbox" class="os-var-check" data-key="${escapeHtml(key)}" style="margin-right: 4px;" />
                                 <div style="font-weight:700; color:var(--accent-primary-hover); font-size:13px; font-family: var(--font-mono);">${escapeHtml(key)}</div>
                                 <div style="margin-left: auto; display: flex; gap: 4px;">
-                                    <button class="btn btn-secondary btn-xs btn-protect ${isProtectedVar ? 'active' : ''}" onclick="window.modalManager.toggleOsProtection('${escapeHtml(key)}', this)" title="Toggle Protection">🛡️</button>
-                                    <button class="btn btn-secondary btn-xs" onclick="window.modalManager.copyOsValue('${escapeHtml(key)}', true)" title="Copy Key Only">Key</button>
-                                    <button class="btn btn-secondary btn-xs" onclick="window.modalManager.copyOsValue('${escapeHtml(key)}', false)" title="Copy Value Only">Value</button>
-                                    <button class="btn btn-secondary btn-xs" onclick="window.modalManager.copyOsKeyWrapped('${escapeHtml(key)}')" title="Copy Key with wrapping symbols">% Key % / $Key">Wrapped</button>
+                                    <button class="btn btn-secondary btn-xs btn-protect ${isProtectedVar ? 'active' : ''}" title="Toggle Protection">🛡️</button>
+                                    <button class="btn btn-secondary btn-xs btn-copy-os-key" title="Copy Key Only">Key</button>
+                                    <button class="btn btn-secondary btn-xs btn-copy-os-val" title="Copy Value Only">Value</button>
+                                    <button class="btn btn-secondary btn-xs btn-copy-os-wrapped" title="Copy Key with wrapping symbols (%Key% / $Key)">Wrapped</button>
                                 </div>
                             </div>
                             <div style="display: flex; align-items: center; gap: 8px; padding-left: 28px;">
-                                ${isProtectedVar ? `
-                                    <button class="btn-icon btn-reveal-os" data-key="${escapeHtml(key)}" title="${state.revealedVars.has(key) ? 'Hide' : 'Show'} value" style="padding: 2px;">
-                                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-                                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                                            <circle cx="12" cy="12" r="3"></circle>
-                                        </svg>
-                                    </button>
-                                ` : ''}
+                                <button class="btn-icon btn-reveal-os" title="${state.revealedVars.has(key) ? 'Hide' : 'Show'} value" style="padding: 2px; display: ${isProtectedVar ? 'inline-flex' : 'none'};">
+                                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                                        <circle cx="12" cy="12" r="3"></circle>
+                                    </svg>
+                                </button>
                                 <div class="os-var-value" style="font-family:var(--font-mono); font-size:11px; word-break:break-all; color:var(--text-secondary); opacity:0.85;">
-                                    ${getMaskedValue(key, vars[key], state.revealedVars.has(key))}
+                                    ${escapeHtml(getMaskedValue(key, vars[key], state.revealedVars.has(key)))}
                                 </div>
                             </div>
                         `;
+
+                        const btnProtect = item.querySelector('.btn-protect') as HTMLElement;
+                        btnProtect?.addEventListener('click', () => this.toggleOsProtection(key, btnProtect));
+                        item.querySelector('.btn-copy-os-key')?.addEventListener('click', () => this.copyOsValue(key, true));
+                        item.querySelector('.btn-copy-os-val')?.addEventListener('click', () => this.copyOsValue(key, false));
+                        item.querySelector('.btn-copy-os-wrapped')?.addEventListener('click', () => this.copyOsKeyWrapped(key));
 
                         const btnReveal = item.querySelector('.btn-reveal-os') as HTMLElement;
                         if (btnReveal) {
                             btnReveal.addEventListener('click', (e) => {
                                 e.stopPropagation();
-                                const key = btnReveal.dataset.key!;
                                 const isNowRevealed = !state.revealedVars.has(key);
 
                                 if (isNowRevealed) state.revealedVars.add(key);
                                 else state.revealedVars.delete(key);
 
-                                // Update row UI instantly without re-rendering modal (avoiding blink)
                                 const valueDiv = item.querySelector('.os-var-value') as HTMLElement;
                                 if (valueDiv) {
                                     valueDiv.textContent = getMaskedValue(key, vars[key], isNowRevealed);
                                 }
-
-                                // Update button title and icon
                                 btnReveal.title = isNowRevealed ? 'Hide value' : 'Show value';
-                                // SVG doesn't strictly need update for color, but could if needed. 
-                                // We'll just leave it and trust the masking update.
                             });
                         }
 
@@ -1202,13 +1258,15 @@ export class ModalManager {
             const isProtectedVar = isProtected(key);
             btn.classList.toggle('active', isProtectedVar);
 
-            // Also toggle value masking in the UI
+            // Also toggle value masking and reveal button in the UI
             const row = btn.closest('.os-var-row');
             if (row) {
+                const revealBtn = row.querySelector('.btn-reveal-os') as HTMLElement;
+                if (revealBtn) revealBtn.style.display = isProtectedVar ? 'inline-flex' : 'none';
                 const valueDiv = row.querySelector('.os-var-value') as HTMLElement;
                 if (valueDiv) {
                     const rawValue = this.osVarsData[key] || '';
-                    valueDiv.textContent = getMaskedValue(key, rawValue);
+                    valueDiv.textContent = getMaskedValue(key, rawValue, state.revealedVars.has(key));
                 }
             }
         }
@@ -1230,7 +1288,13 @@ export class ModalManager {
         if (format === 'script') {
             this.openScriptExportModal(dataToExport, isMasked);
         } else {
-            await window.electronAPI.exportEnvVars(dataToExport, format, isMasked);
+            const action = (['html', 'pdf', 'json', 'csv', 'txt'].includes(format)) ? 'browser' : (format === 'docx' ? 'editor' : 'save');
+            const res = await window.electronAPI.exportEnvVars(dataToExport, format, isMasked, undefined, undefined, action);
+            if (res?.success) {
+                if (action === 'save') showToast(`Exported ${format.toUpperCase()} successfully`);
+            } else if (res?.error && res.error !== 'cancelled' && res.error !== 'Cancelled') {
+                showToast(`Export failed: ${res.error}`, 'error');
+            }
         }
     }
 
@@ -1294,17 +1358,17 @@ export class ModalManager {
                     osSelectionContainer.style.display = currentMode === 'standard' ? 'grid' : 'none';
                 }
 
-                // Initial load of environments if not done yet for this modal session
-                if (appSettingsOptions && appSettingsOptions.style.display !== 'none' && envDatalist && envDatalist.children.length === 0) {
-                    const envs = await window.electronAPI.getEnvironments();
-                    envDatalist.innerHTML = envs.map((e: string) => `<option value="${e}">`).join('');
-                }
-
                 if (githubOptions) {
                     githubOptions.style.display = currentMode === 'github' ? 'block' : 'none';
                 }
                 if (appSettingsOptions) {
                     appSettingsOptions.style.display = currentMode === 'appsettings' ? 'block' : 'none';
+                }
+
+                // Initial load of environments when switching to App Settings mode
+                if (currentMode === 'appsettings' && envDatalist && envDatalist.children.length === 0) {
+                    const envs = await window.electronAPI.getEnvironments();
+                    envDatalist.innerHTML = envs.map((e: string) => `<option value="${escapeHtml(e)}">`).join('');
                 }
 
                 const repo = githubInput?.value || '';
@@ -1397,7 +1461,7 @@ export class ModalManager {
                         } else if (currentMode === 'azure') {
                             text += `az configure --defaults ${v.name}="${val}"\n`;
                         } else if (currentMode === 'terraform') {
-                            text += `export TF_VAR_${v.name.toLowerCase()}="${val}"\n`;
+                            text += `${v.name.toLowerCase()} = "${val}"\n`;
                         } else if (currentMode === 'github') {
                             text += `gh secret set ${v.name} -b"${val}"${repoFlag}\n`;
                         }

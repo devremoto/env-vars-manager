@@ -12,19 +12,26 @@ const execAsync = promisify(exec);
 export class EnvHandlers {
     static register() {
         ipcMain.handle('get-env-vars', async () => {
-            const processVarsMap = new Map<string, string>();
+            const isWin = os.platform() === 'win32';
+            const combined = new Map<string, any>();
+            const keyLookup = new Map<string, string>();
+
             Object.entries(process.env).forEach(([k, v]) => {
-                if (v !== undefined) processVarsMap.set(k, v);
+                if (v !== undefined) {
+                    const lookupKey = isWin ? k.toUpperCase() : k;
+                    keyLookup.set(lookupKey, k);
+                    combined.set(k, { name: k, value: v, isSystem: false });
+                }
             });
 
             const dbVars = await getAllVariables();
-            const combined = new Map<string, any>();
-
-            processVarsMap.forEach((value, name) => {
-                combined.set(name, { name, value, isSystem: false });
-            });
-
             dbVars.forEach((dv: any) => {
+                const lookupKey = isWin ? dv.name.toUpperCase() : dv.name;
+                const existingKey = keyLookup.get(lookupKey);
+                if (existingKey && existingKey !== dv.name) {
+                    combined.delete(existingKey);
+                }
+                keyLookup.set(lookupKey, dv.name);
                 combined.set(dv.name, {
                     name: dv.name,
                     value: dv.value,
@@ -71,19 +78,32 @@ export class EnvHandlers {
 
         ipcMain.handle('update-env-var', async (_event, name, value, oldName, isSystem = false) => {
             try {
+                const isRenaming = !!(oldName && oldName !== name);
                 if (os.platform() === 'win32') {
-                    if (oldName && oldName !== name) {
-                        // Deletion handled via Registry or similar
-                    }
                     await SystemProfileService.setRegistryValue(name, value, isSystem);
+                    if (isRenaming) {
+                        await this.deleteWindowsEnvVarByScope(oldName, isSystem);
+                    }
                 } else {
                     const profilePath = SystemProfileService.getProfilePath();
-                    if (oldName && oldName !== name) SystemProfileService.removeFromShellProfile(profilePath, oldName);
+                    if (isRenaming) SystemProfileService.removeFromShellProfile(profilePath, oldName);
                     SystemProfileService.updateShellProfile(profilePath, name, value);
                 }
 
                 process.env[name] = value;
-                if (oldName && oldName !== name) delete process.env[oldName];
+                if (isRenaming) {
+                    delete process.env[oldName];
+                    const wasOldProtected = this.isVarProtected(oldName);
+                    await deleteVariable(oldName, wasOldProtected);
+
+                    // Migrate protection and group references on rename
+                    if (wasOldProtected) {
+                        const list = this.getProtectedVarsList().filter(n => n !== oldName);
+                        if (!list.includes(name)) list.push(name);
+                        this.saveProtectedVarsList(list);
+                    }
+                    this.renameVarInGroups(oldName, name);
+                }
                 await upsertVariable(name, value, isSystem ? 'system' : 'user', this.isVarProtected(name));
 
                 return { success: true };
@@ -154,20 +174,25 @@ export class EnvHandlers {
             return { success: true, count };
         });
 
-        ipcMain.handle('optimize-var', async (_event, name, explicitValue) => {
-            const value = explicitValue || process.env[name] || '';
-            const result = optimizeValue(name, value, process.env as Record<string, string>);
-            if (result.lengthReduced > 0) {
-                const existing = await getVariableByName(name);
-                const isSystem = existing?.scope === 'system';
-                if (os.platform() === 'win32') await SystemProfileService.setRegistryValue(name, result.optimizedValue, isSystem);
-                else SystemProfileService.updateShellProfile(SystemProfileService.getProfilePath(), name, result.optimizedValue);
+        ipcMain.handle('optimize-var', async (_event, name, explicitValue, previewOnly = false) => {
+            try {
+                const value = explicitValue !== undefined ? explicitValue : (process.env[name] || '');
+                const result = optimizeValue(name, value, process.env as Record<string, string>);
+                if (!previewOnly && result.lengthReduced > 0) {
+                    const existing = await getVariableByName(name);
+                    const isSystem = existing?.scope === 'system';
+                    if (os.platform() === 'win32') await SystemProfileService.setRegistryValue(name, result.optimizedValue, isSystem);
+                    else SystemProfileService.updateShellProfile(SystemProfileService.getProfilePath(), name, result.optimizedValue);
 
-                process.env[name] = result.optimizedValue;
-                await upsertVariable(name, result.optimizedValue, isSystem ? 'system' : 'user', this.isVarProtected(name));
-                await logHistory(name, 'OPTIMIZE', value, result.optimizedValue, this.isVarProtected(name));
+                    process.env[name] = result.optimizedValue;
+                    const isProt = this.isVarProtected(name);
+                    await upsertVariable(name, result.optimizedValue, isSystem ? 'system' : 'user', isProt, true);
+                    await logHistory(name, 'OPTIMIZE', value, result.optimizedValue, isProt);
+                }
+                return { success: true, original: result.originalValue, optimized: result.optimizedValue, savings: result.lengthReduced };
+            } catch (err: any) {
+                return { success: false, error: err.message, original: explicitValue || '', optimized: explicitValue || '', savings: 0 };
             }
-            return { success: true, original: result.originalValue, optimized: result.optimizedValue, savings: result.lengthReduced };
         });
 
         ipcMain.handle('open-cmd', async (_event, varName) => {
@@ -242,7 +267,28 @@ export class EnvHandlers {
     }
 
     private static isVarProtected(name: string): boolean {
-        return this.getProtectedVarsList().includes(name);
+        const upper = name.toUpperCase();
+        return this.getProtectedVarsList().some(n => n.toUpperCase() === upper);
+    }
+
+    private static renameVarInGroups(oldName: string, newName: string) {
+        try {
+            const fs = require('fs');
+            if (!fs.existsSync(PathService.groupsPath)) return;
+            const groups: Record<string, string[]> = JSON.parse(fs.readFileSync(PathService.groupsPath, 'utf-8'));
+            let changed = false;
+            for (const key of Object.keys(groups)) {
+                if (Array.isArray(groups[key]) && groups[key].includes(oldName)) {
+                    groups[key] = groups[key].map(n => n === oldName ? newName : n);
+                    changed = true;
+                }
+            }
+            if (changed) {
+                fs.writeFileSync(PathService.groupsPath, JSON.stringify(groups, null, 2), 'utf-8');
+            }
+        } catch {
+            // ignore group rename errors
+        }
     }
 
     private static async runRegCommand(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -267,6 +313,9 @@ export class EnvHandlers {
     }
 
     private static async deleteWindowsEnvVarByScope(name: string, isSystemHint: boolean): Promise<{ needsRefresh: boolean }> {
+        if (process.env.ENV_VARS_TEST_MODE === '1') {
+            return { needsRefresh: false };
+        }
         const userKey = 'HKCU\\Environment';
         const systemKey = 'HKLM\\System\\CurrentControlSet\\Control\\Session Manager\\Environment';
         const orderedKeys = isSystemHint ? [systemKey, userKey] : [userKey, systemKey];

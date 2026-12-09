@@ -94,7 +94,13 @@ export async function getVariableByName(name: string): Promise<DBEnvVar | undefi
     return await db.get<DBEnvVar>('SELECT * FROM EnvironmentVariables WHERE name = ?', [name]);
 }
 
-export async function upsertVariable(name: string, value: string, scope: 'user' | 'system', wasProtected: boolean = false): Promise<void> {
+export async function upsertVariable(
+    name: string,
+    value: string,
+    scope: 'user' | 'system',
+    wasProtected: boolean = false,
+    skipHistory: boolean = false
+): Promise<void> {
     const existing = await getVariableByName(name);
     const now = new Date().toISOString();
 
@@ -106,23 +112,29 @@ export async function upsertVariable(name: string, value: string, scope: 'user' 
             SET value = ?, scope = ?, updated_at = ?
             WHERE name = ?
         `, [value, scope, now, name]);
-        await logHistory(name, 'UPDATE', existing.value, value, wasProtected);
+        if (!skipHistory) {
+            await logHistory(name, 'UPDATE', existing.value, value, wasProtected);
+        }
     } else {
         const id = uuidv4();
         await db.run(`
             INSERT INTO EnvironmentVariables (id, name, value, scope, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?)
         `, [id, name, value, scope, now, now]);
-        await logHistory(name, 'CREATE', null, value, wasProtected);
+        if (!skipHistory) {
+            await logHistory(name, 'CREATE', null, value, wasProtected);
+        }
     }
 }
 
-export async function deleteVariable(name: string, wasProtected: boolean = false): Promise<void> {
+export async function deleteVariable(name: string, wasProtected: boolean = false, skipHistory: boolean = false): Promise<void> {
     const existing = await getVariableByName(name);
     if (!existing) return;
 
     await db.run('DELETE FROM EnvironmentVariables WHERE name = ?', [name]);
-    await logHistory(name, 'DELETE', existing.value, null, wasProtected);
+    if (!skipHistory) {
+        await logHistory(name, 'DELETE', existing.value, null, wasProtected);
+    }
 }
 
 export async function deleteHistory(ids: string[]): Promise<void> {
@@ -133,8 +145,8 @@ export async function deleteHistory(ids: string[]): Promise<void> {
 
 export async function deleteHistoryByDay(dayISO: string): Promise<number> {
     const result = await db.run(
-        `DELETE FROM VariableHistory WHERE date(timestamp) = date(?) OR date(timestamp, 'localtime') = date(?)`,
-        [dayISO, dayISO]
+        `DELETE FROM VariableHistory WHERE date(timestamp, 'localtime') = date(?)`,
+        [dayISO]
     );
     return result.changes ?? 0;
 }

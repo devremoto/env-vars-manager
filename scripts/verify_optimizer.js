@@ -1,4 +1,4 @@
-const { optimizeValue } = require('../src/optimizer');
+const { optimizeValue } = require('../dist/optimizer');
 const path = require('path');
 
 const mockVars = {

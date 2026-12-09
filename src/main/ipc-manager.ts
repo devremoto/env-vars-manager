@@ -13,7 +13,12 @@ import { HistoryHandlers } from './ipc/history-handlers';
 import { expandEnvVars } from './utils/string-utils';
 
 export class IpcManager {
-    static register(mainWindow: BrowserWindow) {
+    private static registered = false;
+
+    static register(getMainWindow: () => BrowserWindow | null) {
+        if (this.registered) return;
+        this.registered = true;
+
         // Window controls
         ipcMain.handle('window-minimize', (event) => BrowserWindow.fromWebContents(event.sender)?.minimize());
         ipcMain.handle('window-maximize', (event) => {
@@ -22,18 +27,19 @@ export class IpcManager {
             win.isMaximized() ? win.unmaximize() : win.maximize();
         });
         ipcMain.handle('window-close', (event) => BrowserWindow.fromWebContents(event.sender)?.close());
-        ipcMain.handle('open-url', (_event, url: string) => shell.openExternal(url));
+        const isTestMode = process.env.ENV_VARS_TEST_MODE === '1';
+        ipcMain.handle('open-url', (_event, url: string) => isTestMode ? undefined : shell.openExternal(url));
 
         // File Path Handlers
-        ipcMain.handle('open-path', (_event, rawPath: string) => shell.openPath(expandEnvVars(rawPath)));
-        ipcMain.handle('show-item-in-folder', (_event, rawPath: string) => shell.showItemInFolder(expandEnvVars(rawPath)));
+        ipcMain.handle('open-path', (_event, rawPath: string) => isTestMode ? '' : shell.openPath(expandEnvVars(rawPath)));
+        ipcMain.handle('show-item-in-folder', (_event, rawPath: string) => isTestMode ? undefined : shell.showItemInFolder(expandEnvVars(rawPath)));
 
         // Delegate to specific handler modules
         EnvHandlers.register();
         OsHandlers.register();
         GroupHandlers.register();
         EnvironmentHandlers.register();
-        ExportHandlers.register(mainWindow);
+        ExportHandlers.register(getMainWindow);
         HistoryHandlers.register();
 
         // General settings resets or app cleanup

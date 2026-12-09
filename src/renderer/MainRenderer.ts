@@ -31,7 +31,7 @@ export class MainRenderer {
         // Register globals for cross-component calls (temp during refactor)
         (window as any).explorer = this.explorer;
         (window as any).modalManager = this.modalManager;
-        (window as any).openEditModal = (v: any) => this.modalManager.openEditModal(v);
+        (window as any).openEditModal = (v?: any, prefillName?: string) => this.modalManager.openEditModal(v, prefillName);
         (window as any).openViewModal = (v: any) => this.modalManager.openViewModal(v);
         (window as any).openCloneModal = (v: any) => { if (v) this.modalManager.openCloneModal(v); };
         (window as any).openHistoryModal = (name?: string) => this.modalManager.openHistoryModal(name);
@@ -86,8 +86,9 @@ export class MainRenderer {
                 }
             );
         };
-        (window as any).showContextMenu = (e: MouseEvent, name: string, isFolder: boolean, isFolderAllProtected?: boolean) =>
-            this.contextMenu.show(e, name, isFolder, isFolderAllProtected ?? false);
+        (window as any).contextMenu = this.contextMenu;
+        (window as any).showContextMenu = (e: MouseEvent, name: string, isFolder: boolean, isFolderAllProtected?: boolean, isGeneral?: boolean) =>
+            this.contextMenu.show(e, name, isFolder, isFolderAllProtected ?? false, isGeneral ?? false);
         (window as any).updateToolbarButtons = () => this.updateToolbarButtons();
         (window as any).handleCopyFeedback = (btn: HTMLButtonElement) => handleCopyFeedback(btn);
 
@@ -174,36 +175,36 @@ export class MainRenderer {
 
         // Keyboard Shortcuts
         window.addEventListener('keydown', (e) => {
-            const isCtrl = e.ctrlKey || e.metaKey;
+            const active = document.activeElement as HTMLElement | null;
+            const isInputFocused = !!active && (
+                active.tagName === 'INPUT' ||
+                active.tagName === 'TEXTAREA' ||
+                active.tagName === 'SELECT' ||
+                active.isContentEditable
+            );
+            const hasActiveModal = !!document.querySelector('.modal-overlay.active');
+            if (isInputFocused || hasActiveModal) return;
 
-            // Key identification
+            const isCtrl = e.ctrlKey || e.metaKey;
             const key = e.key.toLowerCase();
 
             if (isCtrl && key === 'c') {
+                if (window.getSelection()?.toString()) return;
                 clipboardService.copySelected();
             } else if (isCtrl && key === 'v') {
                 clipboardService.paste();
             } else if (key === 'delete') {
                 this.handleDeleteKey();
             } else if (isCtrl && key === 'a') {
-                // Ignore if in input
-                if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') return;
-
                 e.preventDefault();
-                if (state.currentView === 'folder') {
-                    this.explorer.selectAll();
-                } else {
-                    this.tableView.selectAll();
-                }
+                this.selectAllAction();
             } else if (isCtrl && key === 'u') {
                 e.preventDefault();
                 state.selectedVars.clear();
                 state.selectedFolders.clear();
                 state.selectedExplorerVar = null;
+                this.explorer.updateDetailsPanel();
                 state.notify();
-                this.explorer.updateDetailsPanel(); // Clear details pane 
-                (window as any).updateToolbarButtons();
-                this.render();
             }
         });
 
@@ -220,6 +221,7 @@ export class MainRenderer {
         btnClearSearch.onclick = () => {
             searchInput.value = '';
             state.searchQuery = '';
+            btnClearSearch.style.display = 'none';
             state.notify();
         };
 
@@ -257,18 +259,12 @@ export class MainRenderer {
                     if (allCollapsed) state.collapsedGroups.clear();
                     else Object.keys(state.groups).forEach(g => state.collapsedGroups.add(g));
                 } else {
-                    const allCollapsed = state.allEnvVars.every(v => {
-                        const parts = splitVarName(v.name);
-                        return parts.length <= 1 || state.collapsedFolders.has(parts.slice(0, parts.length - 1).join('/'));
-                    });
-                    if (allCollapsed) state.collapsedFolders.clear();
-                    else {
-                        state.allEnvVars.forEach(v => {
-                            const parts = splitVarName(v.name);
-                            for (let i = 1; i < parts.length; i++) {
-                                state.collapsedFolders.add(parts.slice(0, i).join('/'));
-                            }
-                        });
+                    const collapsible = this.getCollapsibleFolders();
+                    const allCollapsed = collapsible.length > 0 && collapsible.every(f => state.collapsedFolders.has(f));
+                    if (allCollapsed) {
+                        state.collapsedFolders.clear();
+                    } else {
+                        collapsible.forEach(f => state.collapsedFolders.add(f));
                     }
                 }
                 state.notify();
@@ -278,13 +274,18 @@ export class MainRenderer {
         // Export Dropdown Component
         new ExportDropdown('export-dropdown-container', {
             id: 'export-main',
-            onExport: (format: string, isMasked: boolean) => {
+            onExport: async (format: string, isMasked: boolean) => {
                 const varsToExport = this.getVarsToExport();
                 if (format === 'script') {
                     this.modalManager.openScriptExportModal(varsToExport, isMasked);
                 } else {
                     const action = (['html', 'pdf', 'json', 'csv', 'txt'].includes(format)) ? 'browser' : (format === 'docx' ? 'editor' : 'save');
-                    window.electronAPI.exportEnvVars(varsToExport, format, isMasked, undefined, undefined, action);
+                    const res = await window.electronAPI.exportEnvVars(varsToExport, format, isMasked, undefined, undefined, action);
+                    if (res?.success) {
+                        if (action === 'save') showToast(`Exported ${format.toUpperCase()} successfully`);
+                    } else if (res?.error && res.error !== 'cancelled' && res.error !== 'Cancelled') {
+                        showToast(`Export failed: ${res.error}`, 'error');
+                    }
                 }
             }
         });
@@ -366,7 +367,7 @@ export class MainRenderer {
             document.addEventListener('mouseup', () => {
                 state.isDraggingSidebar = false;
                 document.removeEventListener('mousemove', this.handleSidebarResize);
-            });
+            }, { once: true });
         };
 
         // Details Resizer
@@ -379,18 +380,8 @@ export class MainRenderer {
             document.addEventListener('mouseup', () => {
                 state.isDraggingDetails = false;
                 document.removeEventListener('mousemove', this.handleDetailsResize);
-            });
+            }, { once: true });
         };
-
-        window.addEventListener('keydown', (e: KeyboardEvent) => {
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
-                const active = document.activeElement as HTMLElement;
-                if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
-
-                e.preventDefault();
-                this.selectAllAction();
-            }
-        });
     }
 
     private selectAllAction() {
@@ -535,8 +526,10 @@ export class MainRenderer {
             const matchesFolderSearch = !folderQuery || name.includes(folderQuery) || value.includes(folderQuery);
 
             if (state.currentView === 'folder' && state.explorerPath.length > 0) {
-                const prefix = state.explorerPath.join('_') + '_';
-                return matchesSearch && matchesFolderSearch && name.startsWith(prefix.toLowerCase());
+                const parts = splitVarName(v.name);
+                const matchesPath = parts.length >= state.explorerPath.length &&
+                    state.explorerPath.every((seg, i) => parts[i] === seg);
+                return matchesSearch && matchesFolderSearch && matchesPath;
             }
 
             return matchesSearch && matchesFolderSearch;
@@ -591,7 +584,12 @@ export class MainRenderer {
         if (btnGroup) {
             btnGroup.style.display = hasVarSelection ? 'inline-flex' : 'none';
             btnGroup.disabled = !canGroup;
-            btnGroup.innerHTML = `🔗 Group Selected (${state.selectedVars.size})`;
+            const countSpan = document.getElementById('master-check-count');
+            if (countSpan) {
+                countSpan.textContent = `(${state.selectedVars.size})`;
+            } else {
+                btnGroup.innerHTML = `🔗 Group Selected <span id="master-check-count">(${state.selectedVars.size})</span>`;
+            }
         }
 
         const btnUngroup = $('btn-ungroup') as HTMLButtonElement;
@@ -620,17 +618,23 @@ export class MainRenderer {
                 const groupNames = Object.keys(state.groups);
                 allCollapsed = groupNames.length > 0 && groupNames.every(g => state.collapsedGroups.has(g));
             } else {
-                const allFoldersWithVars = new Set<string>();
-                state.allEnvVars.forEach(v => {
-                    const parts = splitVarName(v.name);
-                    for (let i = 1; i < parts.length; i++) {
-                        allFoldersWithVars.add(parts.slice(0, i).join('/'));
-                    }
-                });
-                allCollapsed = allFoldersWithVars.size > 0 && Array.from(allFoldersWithVars).every(f => state.collapsedFolders.has(f));
+                const collapsible = this.getCollapsibleFolders();
+                allCollapsed = collapsible.length > 0 && collapsible.every(f => state.collapsedFolders.has(f));
             }
             btnToggleGroups.innerHTML = allCollapsed ? '🔼 Expand All' : '🔽 Collapse All';
         }
+    }
+
+    private getCollapsibleFolders(): string[] {
+        const folders = new Set<string>();
+        state.allEnvVars.forEach(v => {
+            if (!state.isAdmin && v.isSystem) return;
+            const parts = splitVarName(v.name);
+            for (let i = 1; i < parts.length - 1; i++) {
+                folders.add(parts.slice(0, i).join('/'));
+            }
+        });
+        return Array.from(folders);
     }
 
     private handleDeleteKey() {

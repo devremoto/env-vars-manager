@@ -6,6 +6,7 @@ import { clipboardService } from '../services/ClipboardService.js';
 export class ContextMenu {
     private menu = $('context-menu');
     private isFolder = false;
+    private isGeneral = false;
     private targetName = '';
 
 
@@ -45,7 +46,10 @@ export class ContextMenu {
         e.preventDefault();
         this.targetName = targetName;
         this.isFolder = isFolder;
-        state.selectedExplorerVar = targetName;
+        this.isGeneral = isGeneral;
+        if (!isGeneral) {
+            state.selectedExplorerVar = targetName;
+        }
         
         // Toggle menu items based on type
         const varActions = document.querySelectorAll('.context-menu .var-action');
@@ -62,7 +66,7 @@ export class ContextMenu {
         if (deleteItem) deleteItem.style.display = isGeneral ? 'none' : 'flex';
         if (separator) separator.style.display = isGeneral ? 'none' : 'flex';
 
-        if (!isFolder) {
+        if (!isFolder && !isGeneral) {
             const v = getVarById(targetName);
             const isProtected = v ? state.protectedVars.has(v.name) : false;
             $('menu-protect-text').textContent = isProtected ? 'Unprotect' : 'Protect';
@@ -114,11 +118,16 @@ export class ContextMenu {
     }
 
     private handleAction(action: string) {
-        const name = state.selectedExplorerVar;
-        console.log(`ContextMenu: handleAction(${action}) for ${name}`);
-        if (!name) return;
-
+        const name = this.targetName || state.selectedExplorerVar;
         this.hide();
+
+        if (action === 'general-add') {
+            const prefix = state.explorerPath.length > 0 ? `${state.explorerPath.join('__')}__` : '';
+            (window as any).openEditModal(undefined, prefix);
+            return;
+        }
+
+        if (!name) return;
         
         const getVarsToProcess = () => {
             if (this.isFolder) {
@@ -170,16 +179,30 @@ export class ContextMenu {
             case 'optimize':
                 (window as any).openOptimizeModal(name);
                 break;
-            case 'open-path':
+            case 'open-path': {
                 const vPath = getVarById(name);
-                if (vPath) window.electronAPI.openPath(vPath.value);
+                if (vPath) {
+                    const raw = vPath.value;
+                    if (/^https?:\/\//i.test(raw.trim())) {
+                        window.electronAPI.openUrl(raw.trim());
+                    } else if (raw.includes(';')) {
+                        (window as any).openViewModal(vPath);
+                    } else {
+                        const lastSeg = raw.split(/[\\/]/).pop() || '';
+                        if (lastSeg.includes('.')) window.electronAPI.showItemInFolder(raw);
+                        else window.electronAPI.openPath(raw);
+                    }
+                }
                 break;
+            }
             case 'folder-open':
                 (window as any).explorer.navigateTo([...state.explorerPath, name]);
                 break;
-            case 'folder-add':
-                (window as any).openEditModal({ name: [...state.explorerPath, name, ''].join('_'), value: '' });
+            case 'folder-add': {
+                const prefix = `${[...state.explorerPath, name].join('__')}__`;
+                (window as any).openEditModal(undefined, prefix);
                 break;
+            }
             case 'folder-protect':
                 this.handleFolderProtect(name, !(this as any)._folderAllProtected);
                 break;
@@ -189,12 +212,17 @@ export class ContextMenu {
             case 'folder-rename':
                 this.handleFolderRename(name);
                 break;
-            case 'folder-ungroup':
-                import('../services/GroupingService.js').then(m => m.groupingService.ungroup(name));
+            case 'folder-ungroup': {
+                const norm = name.replace(/\//g, '__');
+                const normAlt = name.replace(/\//g, ':');
+                const matchingGroup = Object.keys(state.groups).find(g =>
+                    g === name || g === norm || g === `${norm} Vars` || g === normAlt || g === `${normAlt} Vars` || g.startsWith(norm) || g.startsWith(normAlt)
+                );
+                if (matchingGroup) {
+                    import('../services/GroupingService.js').then(m => m.groupingService.ungroup(matchingGroup));
+                }
                 break;
-            case 'general-add':
-                (window as any).openEditModal({ name: state.explorerPath.length > 0 ? `${state.explorerPath.join('_')}_` : '', value: '' });
-                break;
+            }
         }
     }
 

@@ -25,15 +25,15 @@ export class ActionService {
             // Initial collapse: only on first app startup
             if (this.isFirstLoad) {
                 Object.keys(state.groups).forEach(g => state.collapsedGroups.add(g));
+                state.allEnvVars.forEach(v => {
+                    const parts = splitVarName(v.name);
+                    for (let i = 1; i < parts.length; i++) {
+                        const path = parts.slice(0, i).join('/');
+                        state.collapsedFolders.add(path);
+                    }
+                });
                 this.isFirstLoad = false;
             }
-            state.allEnvVars.forEach(v => {
-                const parts = splitVarName(v.name);
-                for (let i = 1; i < parts.length; i++) {
-                    const path = parts.slice(0, i).join('/');
-                    state.collapsedFolders.add(path);
-                }
-            });
 
             state.isAdmin = await window.electronAPI.checkIsAdmin();
             state.notify();
@@ -46,14 +46,14 @@ export class ActionService {
         }
     }
 
-    async saveVariable(name: string, value: string, isSystem: boolean = false) {
+    async saveVariable(name: string, value: string, isSystem: boolean = false, isProtected?: boolean) {
         showLoading(true, state.editingVar ? 'Updating variable...' : 'Creating variable...');
         try {
             let result;
             if (state.editingVar) {
                 result = await window.electronAPI.updateEnvVar(name, value, state.editingVar.name, isSystem);
             } else {
-                result = await window.electronAPI.createEnvVar(name, value, isSystem);
+                result = await window.electronAPI.createEnvVar(name, value, isSystem, isProtected);
             }
 
             if (result.success) {
@@ -105,8 +105,13 @@ export class ActionService {
             } else {
                 // Folder selection in Explorer
                 folderName = state.selectedExplorerVar;
-                const folderPath = [...state.explorerPath, folderName].join('_');
-                const varsInFolder = state.allEnvVars.filter(ev => ev.name.startsWith(folderPath + '_') || ev.name === folderPath);
+                const folderParts = folderName.includes('/')
+                    ? folderName.split('/').filter(p => !!p)
+                    : [...state.explorerPath, folderName].filter(p => !!p);
+                const varsInFolder = state.allEnvVars.filter(ev => {
+                    const parts = splitVarName(ev.name);
+                    return folderParts.length > 0 && parts.length >= folderParts.length && folderParts.every((p, i) => parts[i] === p);
+                });
                 varsToDelete.push(...varsInFolder);
             }
         }

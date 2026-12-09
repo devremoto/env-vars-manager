@@ -6,6 +6,9 @@ import { shell } from 'electron';
  * This ensures high-fidelity rendering for different content types (JSON, CSV, Scripts).
  */
 export function openInBrowserWithLocalServer(content: string, contentType: string, filename: string) {
+    if (process.env.ENV_VARS_TEST_MODE === '1') {
+        return;
+    }
     const server = http.createServer((_req: any, res: any) => {
         res.writeHead(200, { 
             'Content-Type': contentType,

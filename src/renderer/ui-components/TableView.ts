@@ -59,8 +59,8 @@ export class TableView {
             if (state.sortBy === 'protected') {
                 const groupA = state.groups[aName];
                 const groupB = state.groups[bName];
-                const protA = groupA.every(n => state.protectedVars.has(n)) ? 2 : (groupA.some(n => state.protectedVars.has(n)) ? 1 : 0);
-                const protB = groupB.every(n => state.protectedVars.has(n)) ? 2 : (groupB.some(n => state.protectedVars.has(n)) ? 1 : 0);
+                const protA = groupA.every(n => isProtected(n)) ? 2 : (groupA.some(n => isProtected(n)) ? 1 : 0);
+                const protB = groupB.every(n => isProtected(n)) ? 2 : (groupB.some(n => isProtected(n)) ? 1 : 0);
                 return state.sortOrder === 'asc' ? protA - protB : protB - protA;
             }
             if (state.sortBy === 'name') {
@@ -101,16 +101,15 @@ export class TableView {
         const allSelected = group.vars.every(v => state.selectedVars.has(v.name));
         const someSelected = !allSelected && group.vars.some(v => state.selectedVars.has(v.name));
 
-        const allProtected = group.vars.every(v => state.protectedVars.has(v.name));
-        const someProtected = !allProtected && group.vars.some(v => state.protectedVars.has(v.name));
-        const anyProtected = allProtected || someProtected;
+        const allProtected = group.vars.every(v => isProtected(v.name));
+        const someProtected = !allProtected && group.vars.some(v => isProtected(v.name));
         groupRow.className = `group-row ${allProtected ? 'row-protected' : (someProtected ? 'row-partial-protected' : 'row-unprotected')}`;
         const anyOptimizable = group.vars.some(v => v.canOptimize);
 
         groupRow.innerHTML = `
             <td class="td-check">
-                <input type="checkbox" class="group-checkbox" data-group="${group.groupName}" 
-                    ${allSelected ? 'checked' : ''} ${someSelected ? 'class="indeterminate"' : ''} />
+                <input type="checkbox" class="group-checkbox${someSelected ? ' indeterminate' : ''}" data-group="${escapeHtml(group.groupName)}" 
+                    ${allSelected ? 'checked' : ''} />
             </td>
             <td colspan="2" class="group-info" style="cursor: pointer;">
                 <span class="group-toggle">${group.isCollapsed ? '▶' : '▼'}</span>
@@ -253,7 +252,7 @@ export class TableView {
 
         row.innerHTML = `
             <td class="td-check">
-                <input type="checkbox" class="var-checkbox" data-id="${v.name}" ${state.selectedVars.has(v.name) ? 'checked' : ''} />
+                <input type="checkbox" class="var-checkbox" data-id="${escapeHtml(v.name)}" ${state.selectedVars.has(v.name) ? 'checked' : ''} />
             </td>
             <td class="td-name">
                 <div class="name-cell">
@@ -264,7 +263,7 @@ export class TableView {
             <td class="td-value">
                 <div class="value-cell" style="display: flex; align-items: center; gap: 4px;">
                     ${isProtectedVar ? `
-                        <button class="btn-icon btn-reveal" data-id="${v.name}" title="${isRevealed ? 'Hide' : 'Show'} value">
+                        <button class="btn-icon btn-reveal" title="${isRevealed ? 'Hide' : 'Show'} value">
                             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
                                 <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
                                 <circle cx="12" cy="12" r="3"></circle>
@@ -273,11 +272,11 @@ export class TableView {
                     ` : ''}
                     <code class="var-value ${isProtectedVar && !isRevealed ? 'masked' : ''}" style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
                         ${isProtectedVar && !isRevealed ? escapeHtml(truncate(displayValue, 100)) : 
-                          (isUrlLike(v.value) ? `<a href="#" class="value-link link-url" data-url="${v.value}" title="Open URL in browser">${escapeHtml(truncate(v.value, 100))}</a>` : 
-                           (isPathLike(v.value) ? `<a href="#" class="value-link link-path" data-path="${v.value}" title="${v.value.includes(';') ? 'Manage multiple paths' : (v.value.endsWith('.txt') || v.value.includes('.') ? 'Open file / Show in folder' : 'Open folder in explorer')}">${escapeHtml(truncate(v.value, 100))}</a>` : 
+                          (isUrlLike(v.value) ? `<a href="#" class="value-link link-url" title="Open URL in browser">${escapeHtml(truncate(v.value, 100))}</a>` : 
+                           (isPathLike(v.value) ? `<a href="#" class="value-link link-path" title="${v.value.includes(';') ? 'Manage multiple paths' : (v.value.endsWith('.txt') || v.value.includes('.') ? 'Open file / Show in folder' : 'Open folder in explorer')}">${escapeHtml(truncate(v.value, 100))}</a>` : 
                             escapeHtml(truncate(displayValue, 100))))}
                     </code>
-                    <button class="btn-icon btn-copy-value" data-value="${v.value}" title="Copy value">
+                    <button class="btn-icon btn-copy-value" title="Copy value">
                         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
                             <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
                             <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
@@ -302,17 +301,17 @@ export class TableView {
             </td>
             <td class="td-actions">
                 <div class="row-actions" style="display: flex; gap: 4px; justify-content: center;">
-                    <button class="btn-icon btn-copy-name" data-name="${v.name}" title="Copy name"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/></svg></button>
-                    <button class="btn-icon btn-toggle-protect ${isProtectedVar ? 'protect-active' : ''}" data-id="${v.name}" title="${isProtectedVar ? 'Unprotect' : 'Protect'}">
+                    <button class="btn-icon btn-copy-name" title="Copy name"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/></svg></button>
+                    <button class="btn-icon btn-toggle-protect ${isProtectedVar ? 'protect-active' : ''}" title="${isProtectedVar ? 'Unprotect' : 'Protect'}">
                         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="${isProtectedVar ? '#4CAF50' : 'currentColor'}" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>${isProtectedVar ? '<path d="m9 12 2 2 4-4"/>' : ''}</svg>
                     </button>
-                    <button class="btn-icon btn-clone" data-id="${v.name}" title="Clone/Duplicate"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
+                    <button class="btn-icon btn-clone" title="Clone/Duplicate"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
                     ${v.canOptimize ? `
-                    <button class="btn-icon btn-optimize" data-id="${v.name}" title="Optimize Path"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z"/><line x1="16" y1="8" x2="2" y2="22"/><line x1="17.5" y1="15" x2="9" y2="15"/></svg></button>
+                    <button class="btn-icon btn-optimize" title="Optimize Path"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z"/><line x1="16" y1="8" x2="2" y2="22"/><line x1="17.5" y1="15" x2="9" y2="15"/></svg></button>
                     ` : ''}
-                    <button class="btn-icon btn-view-history" data-id="${v.name}" title="View history"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></button>
-                    <button class="btn-icon btn-edit" data-id="${v.name}" title="Edit"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
-                    <button class="btn-icon btn-delete" data-id="${v.name}" title="Delete"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>
+                    <button class="btn-icon btn-view-history" title="View history"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></button>
+                    <button class="btn-icon btn-edit" title="Edit"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
+                    <button class="btn-icon btn-delete" title="Delete"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>
                 </div>
             </td>
         `;
@@ -340,8 +339,7 @@ export class TableView {
         row.querySelector('.btn-copy-value')!.addEventListener('click', (e) => {
             e.stopPropagation();
             const btn = e.currentTarget as HTMLButtonElement;
-            const value = btn.dataset.value || '';
-            navigator.clipboard.writeText(value);
+            navigator.clipboard.writeText(v.value || '');
             (window as any).handleCopyFeedback(btn);
         });
 
@@ -390,24 +388,21 @@ export class TableView {
             link.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                const path = (link as HTMLElement).dataset.path;
-                const url = (link as HTMLElement).dataset.url;
-                
-                if (path) {
-                    if (path.includes(';')) {
-                        // Multi-path: open the line-by-line viewer
+                if (link.classList.contains('link-url')) {
+                    window.electronAPI.openUrl(v.value);
+                } else if (link.classList.contains('link-path')) {
+                    const p = v.value;
+                    if (p.includes(';')) {
                         (window as any).openViewModal(v);
                     } else {
-                        // Single path: open normally
-                        const isFile = path.includes('.') || path.endsWith('.txt') || path.includes('\\') && path.split('\\').pop()!.includes('.');
+                        const lastSeg = p.split(/[\\/]/).pop() || '';
+                        const isFile = lastSeg.includes('.');
                         if (isFile) {
-                            window.electronAPI.showItemInFolder(path);
+                            window.electronAPI.showItemInFolder(p);
                         } else {
-                            window.electronAPI.openPath(path);
+                            window.electronAPI.openPath(p);
                         }
                     }
-                } else if (url) {
-                    window.electronAPI.openPath(url);
                 }
             });
         });
