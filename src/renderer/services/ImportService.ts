@@ -3,10 +3,195 @@ import { $, showToast, showLoading, SENSITIVE_KEYWORDS } from '../utils.js';
 import { actionService } from './ActionService.js';
 import { EnvVar } from '../types.js';
 
+function stripJsonCommentsAndTrailingCommas(input: string): string {
+    let out = '';
+    let inString = false;
+    let escaped = false;
+    for (let i = 0; i < input.length; i++) {
+        const ch = input[i];
+        const next = input[i + 1];
+        if (inString) {
+            out += ch;
+            if (escaped) {
+                escaped = false;
+            } else if (ch === '\\') {
+                escaped = true;
+            } else if (ch === '"') {
+                inString = false;
+            }
+            continue;
+        }
+        if (ch === '"') {
+            inString = true;
+            out += ch;
+            continue;
+        }
+        if (ch === '/' && next === '/') {
+            while (i < input.length && input[i] !== '\n') i++;
+            if (i < input.length) out += '\n';
+            continue;
+        }
+        if (ch === '/' && next === '*') {
+            i += 2;
+            while (i < input.length && !(input[i] === '*' && input[i + 1] === '/')) i++;
+            i++;
+            continue;
+        }
+        out += ch;
+    }
+
+    let cleaned = '';
+    inString = false;
+    escaped = false;
+    for (let i = 0; i < out.length; i++) {
+        const ch = out[i];
+        if (inString) {
+            cleaned += ch;
+            if (escaped) escaped = false;
+            else if (ch === '\\') escaped = true;
+            else if (ch === '"') inString = false;
+            continue;
+        }
+        if (ch === '"') {
+            inString = true;
+            cleaned += ch;
+            continue;
+        }
+        if (ch === ',') {
+            let j = i + 1;
+            while (j < out.length && /\s/.test(out[j])) j++;
+            if (out[j] === '}' || out[j] === ']') continue;
+        }
+        cleaned += ch;
+    }
+    return cleaned.trim();
+}
+
+function tryParseJsonOrSnippet(rawText: string): { matched: boolean; data?: any } {
+    const cleaned = stripJsonCommentsAndTrailingCommas(rawText);
+    if (!cleaned) return { matched: false };
+
+    // 1. Full JSON object or array
+    if (cleaned.startsWith('{') || cleaned.startsWith('[')) {
+        try {
+            const parsed = JSON.parse(cleaned);
+            if (parsed !== null && typeof parsed === 'object') {
+                return { matched: true, data: parsed };
+            }
+        } catch {
+            // Fall through to snippet recovery
+        }
+    }
+
+    const withoutEndComma = cleaned.replace(/,\s*$/, '').trim();
+
+    // 2. JSON property snippet: `"Key": value` or `"A": { ... }, "B": "val"`
+    if (withoutEndComma.startsWith('"')) {
+        try {
+            const parsed = JSON.parse(`{${withoutEndComma}}`);
+            if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                return { matched: true, data: parsed };
+            }
+        } catch {
+            // Not a valid JSON property snippet
+        }
+    }
+
+    // 3. Comma-separated JSON objects snippet: `{ "name": "A", "value": "1" }, { ... }`
+    if (withoutEndComma.startsWith('{')) {
+        try {
+            const parsed = JSON.parse(`[${withoutEndComma}]`);
+            if (Array.isArray(parsed)) {
+                return { matched: true, data: parsed };
+            }
+        } catch {
+            // Not a valid JSON array snippet
+        }
+    }
+
+    return { matched: false };
+}
+
+export function parseImportText(rawText: string, separator: string = '__'): EnvVar[] {
+    const text = rawText.trim();
+    if (!text) return [];
+    const sep = separator || '__';
+
+    const jsonResult = tryParseJsonOrSnippet(text);
+    if (jsonResult.matched) {
+        const data = jsonResult.data;
+        if (Array.isArray(data)) {
+            return data
+                .map(item => ({
+                    name: item.name !== undefined ? String(item.name) : String(Object.keys(item)[0] ?? ''),
+                    value: item.value !== undefined ? String(item.value) : String(Object.values(item)[0] ?? ''),
+                    isSystem: !!item.isSystem,
+                    isProtected: !!item.isProtected
+                }))
+                .filter(item => !!item.name);
+        }
+
+        const flatten = (obj: any, prefix = ''): { name: string; value: string }[] => {
+            const items: { name: string; value: string }[] = [];
+            if (Array.isArray(obj)) {
+                obj.forEach((val, idx) => {
+                    const newKey = prefix ? `${prefix}${sep}${idx + 1}` : String(idx + 1);
+                    if (val !== null && typeof val === 'object') {
+                        items.push(...flatten(val, newKey));
+                    } else {
+                        items.push({ name: newKey, value: String(val ?? '') });
+                    }
+                });
+            } else {
+                for (const [key, value] of Object.entries(obj)) {
+                    const newKey = prefix ? `${prefix}${sep}${key}` : key;
+                    if (value !== null && typeof value === 'object') {
+                        items.push(...flatten(value, newKey));
+                    } else {
+                        items.push({ name: newKey, value: String(value ?? '') });
+                    }
+                }
+            }
+            return items;
+        };
+
+        return flatten(data).map(item => ({
+            name: item.name,
+            value: item.value,
+            isSystem: false
+        }));
+    }
+
+    // If it clearly started like broken JSON (`{` or `[`), throw so caller can show parse error
+    if (text.startsWith('{') || text.startsWith('[')) {
+        JSON.parse(text);
+    }
+
+    // Parse as KEY=VALUE lines
+    const vars: EnvVar[] = [];
+    const lines = text.split(/\r?\n/);
+    lines.forEach(line => {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('#')) return;
+
+        const firstEqual = trimmed.indexOf('=');
+        if (firstEqual > 0) {
+            const name = trimmed.substring(0, firstEqual).trim();
+            const value = trimmed.substring(firstEqual + 1).trim()
+                .replace(/^['"](.*)['"]$/, '$1');
+            if (name) vars.push({ name, value, isSystem: false });
+        }
+    });
+    return vars;
+}
+
 export class ImportService {
     // Modal elements
     private importOverlay = $('import-modal-overlay');
     private importText = $('import-text-input') as HTMLTextAreaElement;
+    private importPrefixInput = $('import-initial-prefix') as HTMLInputElement;
+    private importSeparatorSelect = $('import-initial-separator') as HTMLSelectElement;
+    private importPrefixPreview = $('import-prefix-preview');
     private btnImportFile = $('btn-import-file');
     private btnImportSave = $('import-modal-save');
     private btnImportCancel = $('import-modal-cancel');
@@ -34,6 +219,13 @@ export class ImportService {
             this.updateRevealUI();
         };
 
+        if (this.importPrefixInput) {
+            this.importPrefixInput.oninput = () => this.updatePrefixPreview();
+        }
+        if (this.importSeparatorSelect) {
+            this.importSeparatorSelect.onchange = () => this.updatePrefixPreview();
+        }
+
         if (this.btnReveal) {
             this.btnReveal.onclick = () => {
                 this.isRevealed = !this.isRevealed;
@@ -60,11 +252,27 @@ export class ImportService {
         }
     }
 
+    private getPrefixConfig(): { defaultPrefix: string; defaultSeparator: string } {
+        const defaultPrefix = this.importPrefixInput?.value.trim() || '';
+        const defaultSeparator = this.importSeparatorSelect?.value || '__';
+        return { defaultPrefix, defaultSeparator };
+    }
+
+    private updatePrefixPreview() {
+        if (!this.importPrefixPreview) return;
+        const { defaultPrefix, defaultSeparator } = this.getPrefixConfig();
+        if (defaultPrefix) {
+            this.importPrefixPreview.textContent = `Format: ${defaultPrefix}${defaultSeparator}[variable]`;
+            this.importPrefixPreview.style.display = 'block';
+        } else {
+            this.importPrefixPreview.style.display = 'none';
+        }
+    }
+
     private updateRevealUI() {
         if (!this.importText || !this.btnReveal) return;
         
         const rawText = this.importText.value;
-        const hasText = rawText.trim().length > 0;
         const upper = rawText.toUpperCase();
         const hasSensitive = SENSITIVE_KEYWORDS.some(k => upper.includes(k.toUpperCase()));
 
@@ -89,6 +297,9 @@ export class ImportService {
 
     openImportModal() {
         this.importText.value = '';
+        if (this.importPrefixInput) this.importPrefixInput.value = '';
+        if (this.importSeparatorSelect) this.importSeparatorSelect.value = '__';
+        this.updatePrefixPreview();
         this.isRevealed = false;
         this.updateRevealUI();
         this.importOverlay.classList.add('active');
@@ -99,10 +310,11 @@ export class ImportService {
     }
 
     async handleFileImport() {
-        const result = await window.electronAPI.importEnvVars();
+        const { defaultPrefix, defaultSeparator } = this.getPrefixConfig();
+        const result = await window.electronAPI.importEnvVars(defaultSeparator);
         if (result.success && result.vars) {
             this.closeImportModal();
-            this.openImportReviewModal(result.vars);
+            this.openImportReviewModal(result.vars, { defaultPrefix, defaultSeparator });
         } else if (result.error) {
             showToast(result.error, 'error');
         }
@@ -115,86 +327,24 @@ export class ImportService {
             return;
         }
 
-        let vars: EnvVar[] = [];
-        try {
-            if (text.startsWith('{') || text.startsWith('[')) {
-                // Parse as JSON
-                const data = JSON.parse(text);
-                
-                if (Array.isArray(data)) {
-                    vars = data
-                        .map(item => ({
-                            name: item.name !== undefined ? String(item.name) : String(Object.keys(item)[0] ?? ''),
-                            value: item.value !== undefined ? String(item.value) : String(Object.values(item)[0] ?? ''),
-                            isSystem: !!item.isSystem,
-                            isProtected: !!item.isProtected
-                        }))
-                        .filter(item => !!item.name);
-                } else {
-                    // Flatten nested objects and arrays
-                    const flatten = (obj: any, prefix = ''): { name: string, value: string }[] => {
-                        let items: { name: string, value: string }[] = [];
-                        if (Array.isArray(obj)) {
-                            obj.forEach((val, idx) => {
-                                const newKey = `${prefix}__${idx + 1}`;
-                                if (val !== null && typeof val === 'object') {
-                                    items.push(...flatten(val, newKey));
-                                } else {
-                                    items.push({ name: newKey, value: String(val) });
-                                }
-                            });
-                        } else {
-                            for (const [key, value] of Object.entries(obj)) {
-                                const newKey = prefix ? `${prefix}__${key}` : key;
-                                if (value !== null && typeof value === 'object') {
-                                    items.push(...flatten(value, newKey));
-                                } else {
-                                    items.push({ name: newKey, value: String(value) });
-                                }
-                            }
-                        }
-                        return items;
-                    };
+        const { defaultPrefix, defaultSeparator } = this.getPrefixConfig();
 
-                    const flattened = flatten(data);
-                    vars = flattened.map(item => ({
-                        name: item.name,
-                        value: item.value,
-                        isSystem: false
-                    }));
-                }
-            } else {
-                // Parse as KEY=VALUE
-                const lines = text.split('\n');
-                lines.forEach(line => {
-                    const trimmed = line.trim();
-                    if (!trimmed || trimmed.startsWith('#')) return;
-                    
-                    const firstEqual = trimmed.indexOf('=');
-                    if (firstEqual > 0) {
-                        const name = trimmed.substring(0, firstEqual).trim();
-                        const value = trimmed.substring(firstEqual + 1).trim()
-                                       .replace(/^['"](.*)['"]$/, '$1'); // trim quotes
-                        if (name) vars.push({ name, value, isSystem: false });
-                    }
-                });
-            }
+        try {
+            const vars = parseImportText(text, defaultSeparator);
 
             if (vars.length > 0) {
                 this.closeImportModal();
-                this.openImportReviewModal(vars);
+                this.openImportReviewModal(vars, { defaultPrefix, defaultSeparator });
             } else {
                 showToast('No valid variables found in text', 'error');
             }
         } catch (e: any) {
-            showToast('Failed to parse input. Ensure JSON is valid or use KEY=VALUE format.', 'error');
+            showToast('Failed to parse input. Ensure JSON/snippet is valid or use KEY=VALUE format.', 'error');
         }
     }
 
-    openImportReviewModal(vars: EnvVar[]) {
-        console.log('Opening import review for', vars.length, 'vars');
-        // Transition to review phase
-        (window as any).openImportReviewModal(vars);
+    openImportReviewModal(vars: EnvVar[], options?: { defaultPrefix?: string; defaultSeparator?: string }) {
+        (window as any).openImportReviewModal(vars, options);
     }
 
     async processImport(varsToImport: EnvVar[]) {
@@ -218,4 +368,4 @@ export class ImportService {
     }
 }
 
-export const importService = new ImportService();
+export const importService = typeof document !== 'undefined' ? new ImportService() : (null as any);

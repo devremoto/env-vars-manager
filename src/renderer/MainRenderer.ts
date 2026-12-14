@@ -15,6 +15,7 @@ export class MainRenderer {
     private explorer: Explorer;
     private modalManager: ModalManager;
     private contextMenu: ContextMenu;
+    private manualUpdateCheck = false;
 
     constructor() {
         debugLog('MainRenderer starting...');
@@ -91,8 +92,10 @@ export class MainRenderer {
             this.contextMenu.show(e, name, isFolder, isFolderAllProtected ?? false, isGeneral ?? false);
         (window as any).updateToolbarButtons = () => this.updateToolbarButtons();
         (window as any).handleCopyFeedback = (btn: HTMLButtonElement) => handleCopyFeedback(btn);
+        (window as any).handleUpdateStatus = (payload: any) => this.handleUpdateStatus(payload);
 
         this.setupGlobalListeners();
+        this.setupUpdateListeners();
         this.initResizablePanels();
         this.init();
     }
@@ -101,6 +104,7 @@ export class MainRenderer {
         debugLog('Init starting...');
         try {
             await this.loadOsInfo();
+            await this.loadAppVersion();
             debugLog('OS Info loaded');
             await actionService.loadEnvVars();
             debugLog('Env Vars loaded');
@@ -140,6 +144,110 @@ export class MainRenderer {
             }
         } catch (error) {
             console.error('Error loading OS info:', error);
+        }
+    }
+
+    private async loadAppVersion() {
+        try {
+            if (!window.electronAPI?.getAppVersion) return;
+            const version = await window.electronAPI.getAppVersion();
+            const btn = document.getElementById('btn-app-version');
+            if (btn && version) {
+                btn.textContent = `v${version}`;
+            }
+        } catch {
+            // ignore
+        }
+    }
+
+    private setupUpdateListeners() {
+        const versionBtn = document.getElementById('btn-app-version');
+        const dismissBtn = document.getElementById('btn-update-dismiss');
+        const banner = document.getElementById('update-banner');
+
+        if (versionBtn) {
+            versionBtn.onclick = async () => {
+                this.manualUpdateCheck = true;
+                versionBtn.textContent = 'Checking...';
+                try {
+                    const res = await window.electronAPI.checkForUpdates();
+                    if (!res.success && res.error) {
+                        showToast(`Update check failed: ${res.error}`, 'error');
+                    }
+                } finally {
+                    await this.loadAppVersion();
+                }
+            };
+        }
+
+        if (dismissBtn && banner) {
+            dismissBtn.onclick = () => {
+                banner.style.display = 'none';
+            };
+        }
+
+        if (window.electronAPI?.onUpdateStatus) {
+            window.electronAPI.onUpdateStatus((payload) => this.handleUpdateStatus(payload));
+        }
+    }
+
+    private handleUpdateStatus(payload: {
+        status: 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
+        currentVersion: string;
+        latestVersion?: string;
+        downloadUrl?: string;
+        canAutoInstall?: boolean;
+        percent?: number;
+        message?: string;
+    }) {
+        const banner = document.getElementById('update-banner');
+        const textEl = document.getElementById('update-banner-text');
+        const iconEl = document.getElementById('update-banner-icon');
+        const progressBar = document.getElementById('update-progress-bar');
+        const progressFill = document.getElementById('update-progress-fill');
+        const actionBtn = document.getElementById('btn-update-action') as HTMLButtonElement | null;
+        if (!banner || !textEl || !actionBtn) return;
+
+        if (payload.status === 'available') {
+            this.manualUpdateCheck = false;
+            banner.style.display = 'flex';
+            if (iconEl) iconEl.textContent = '🚀';
+            textEl.textContent = `New version v${payload.latestVersion} available (current: v${payload.currentVersion})`;
+            if (progressBar) progressBar.style.display = 'none';
+            actionBtn.disabled = false;
+            actionBtn.textContent = payload.canAutoInstall ? 'Download & Install' : 'Download Update';
+            actionBtn.onclick = () => {
+                window.electronAPI.downloadUpdate();
+            };
+        } else if (payload.status === 'downloading') {
+            banner.style.display = 'flex';
+            if (iconEl) iconEl.textContent = '⬇️';
+            const pct = payload.percent ?? 0;
+            textEl.textContent = `Downloading v${payload.latestVersion || ''} (${pct}%)...`;
+            if (progressBar) progressBar.style.display = 'block';
+            if (progressFill) progressFill.style.width = `${pct}%`;
+            actionBtn.disabled = true;
+            actionBtn.textContent = `Downloading ${pct}%`;
+        } else if (payload.status === 'downloaded') {
+            banner.style.display = 'flex';
+            if (iconEl) iconEl.textContent = '✅';
+            textEl.textContent = `Version v${payload.latestVersion || ''} downloaded and ready to install.`;
+            if (progressBar) progressBar.style.display = 'none';
+            actionBtn.disabled = false;
+            actionBtn.textContent = 'Restart & Install';
+            actionBtn.onclick = () => {
+                window.electronAPI.installUpdate();
+            };
+        } else if (payload.status === 'not-available') {
+            if (this.manualUpdateCheck) {
+                this.manualUpdateCheck = false;
+                showToast(`You're up to date (v${payload.currentVersion})`, 'success');
+            }
+        } else if (payload.status === 'error') {
+            if (this.manualUpdateCheck) {
+                this.manualUpdateCheck = false;
+                showToast(payload.message || 'Update check failed', 'error');
+            }
         }
     }
 

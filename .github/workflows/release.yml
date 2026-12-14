@@ -2,6 +2,11 @@ name: Release Multi-OS
 
 on:
   push:
+    branches:
+      - main
+      - master
+    paths:
+      - "package.json"
     tags:
       - "v*"
   workflow_dispatch:
@@ -9,18 +14,60 @@ on:
       publish_release:
         description: "Create/update a GitHub Release with the built installers"
         type: boolean
-        default: false
+        default: true
       draft:
         description: "Publish as draft release (only used if publish_release is true)"
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: write
 
 jobs:
+  check-version:
+    name: Detect New Version
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.check.outputs.should_release }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check if version needs release
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VERSION=$(node -p "require('./package.json').version")
+            echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v${VERSION}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; skipping automatic release build."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "New version ${TAG} detected in package.json — triggering automatic multi-OS release!"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build (${{ matrix.name }})
+    needs: check-version
+    if: needs.check-version.outputs.should_release == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -50,7 +97,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
@@ -83,8 +130,8 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: build
-    if: always() && (needs.build.result == 'success' || needs.build.result == 'failure') && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
+    needs: [check-version, build]
+    if: always() && needs.check-version.outputs.should_release == 'true' && (needs.build.result == 'success' || needs.build.result == 'failure') && (github.event_name != 'workflow_dispatch' || inputs.publish_release == true)
     runs-on: ubuntu-latest
 
     steps:
@@ -117,17 +164,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            TAG="${{ github.ref_name }}"
-            DRAFT_FLAG=""
-          else
-            VERSION=$(node -p "require('./package.json').version")
-            TAG="v${VERSION}"
-            if [[ "${{ inputs.draft }}" == "true" ]]; then
-              DRAFT_FLAG="--draft"
-            else
-              DRAFT_FLAG=""
-            fi
+          TAG="${{ needs.check-version.outputs.tag }}"
+          DRAFT_FLAG=""
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.draft }}" == "true" ]]; then
+            DRAFT_FLAG="--draft"
           fi
 
           echo "Publishing release for tag: $TAG"

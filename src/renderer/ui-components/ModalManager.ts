@@ -454,6 +454,7 @@ export class ModalManager {
         title?: string,
         mode?: 'import' | 'clone' | 'move' | 'copy-group' | 'rename-group',
         defaultPrefix?: string,
+        defaultSeparator?: string,
         stripPrefix?: string
     } = {}) {
         const titleEl = document.querySelector('#import-review-modal-overlay h2');
@@ -479,7 +480,7 @@ export class ModalManager {
 
         let isRevealed = false;
         let prefix = options.defaultPrefix || '';
-        let separator = separatorInput?.value || '__';
+        let separator = options.defaultSeparator || '__';
 
         if (prefixInput) {
             prefixInput.value = prefix;
@@ -490,10 +491,15 @@ export class ModalManager {
         }
 
         if (separatorInput) {
+            separatorInput.value = separator;
             separatorInput.oninput = () => {
                 separator = separatorInput.value;
                 renderLists();
             };
+        }
+
+        if (groupByPrefixCheck) {
+            groupByPrefixCheck.checked = false;
         }
 
         if (deleteOriginalsCheck) {
@@ -501,6 +507,7 @@ export class ModalManager {
         }
 
         if (replaceSeparatorsCheck) {
+            replaceSeparatorsCheck.checked = false;
             replaceSeparatorsCheck.onclick = () => renderLists();
         }
 

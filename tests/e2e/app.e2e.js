@@ -211,10 +211,14 @@ async function runSuite() {
         ? `${optBaseDir}\\bin;D:\\Tools`
         : `${optBaseDir}/bin:/usr/local/tools`;
 
+    const tmpImportFile = path.join(tmpUserData, 'e2e-file-import.json');
+    fs.writeFileSync(tmpImportFile, JSON.stringify({ DB: { HOST: 'file-host', SECRET_KEY: 'file-secret' } }, null, 2), 'utf-8');
+
     const env = {
         ...process.env,
         ENV_VARS_TEST_MODE: '1',
         ENV_VARS_USER_DATA: tmpUserData,
+        ENV_VARS_TEST_IMPORT_FILE: tmpImportFile,
         E2E_OPT_BASE_DIR: optBaseDir
     };
     delete env.ELECTRON_RUN_AS_NODE;
@@ -808,6 +812,80 @@ async function runSuite() {
             assert.strictEqual(kvCheck.arrEmpty, '', 'Empty JSON array value must stay empty string');
             assert.strictEqual(kvCheck.kvA, 'hello=world', 'KEY=VALUE should preserve = inside value and strip quotes');
             assert.strictEqual(kvCheck.kvB, 'plain');
+
+            // 13d. JSON Snippet in textarea with optional Prefix + Colon separator (PREFIX:var)
+            await cdp.click('#btn-import');
+            await cdp.waitFor(`document.getElementById('import-modal-overlay').classList.contains('active')`, 'import modal open for snippet');
+            await cdp.setValue('#import-initial-prefix', 'E2E_SNIP');
+            await cdp.setValue('#import-initial-separator', ':');
+            const previewHint = await cdp.eval(`return document.getElementById('import-prefix-preview').textContent;`);
+            assert.strictEqual(previewHint, 'Format: E2E_SNIP:[variable]', 'Prefix preview should show PREFIX:[variable]');
+
+            const jsonSnippet = `// pasted from appsettings.json\n"ConnectionStrings": {\n  "Default": "https://db.local/app",\n},\n"RetryCount": 3,`;
+            await cdp.setValue('#import-text-input', jsonSnippet);
+            await cdp.click('#import-modal-save');
+            await cdp.waitFor(`document.getElementById('import-review-modal-overlay').classList.contains('active')`, 'snippet review modal open');
+
+            const reviewPrefill = await cdp.eval(`
+                return {
+                    prefix: document.getElementById('import-prefix-input').value,
+                    sep: document.getElementById('import-separator-input').value,
+                    listText: document.getElementById('import-review-new-list').textContent
+                };
+            `);
+            assert.strictEqual(reviewPrefill.prefix, 'E2E_SNIP');
+            assert.strictEqual(reviewPrefill.sep, ':');
+            assert.ok(reviewPrefill.listText.includes('E2E_SNIP:ConnectionStrings:Default'), 'Review should show colon-prefixed nested snippet var');
+            assert.ok(reviewPrefill.listText.includes('E2E_SNIP:RetryCount'), 'Review should show colon-prefixed sibling snippet var');
+
+            await cdp.click('#import-review-confirm');
+            await cdp.waitFor(`!document.getElementById('import-review-modal-overlay').classList.contains('active')`, 'snippet imported');
+
+            // 13e. KEY=VALUE with optional Prefix + __ separator from Import Modal
+            await cdp.click('#btn-import');
+            await cdp.setValue('#import-initial-prefix', 'E2E_KVPREF');
+            await cdp.setValue('#import-initial-separator', '__');
+            await cdp.setValue('#import-text-input', 'HOST=10.0.0.1');
+            await cdp.click('#import-modal-save');
+            await cdp.waitFor(`document.getElementById('import-review-modal-overlay').classList.contains('active')`, 'prefixed KV review open');
+            await cdp.click('#import-review-confirm');
+            await cdp.waitFor(`!document.getElementById('import-review-modal-overlay').classList.contains('active')`, 'prefixed KV imported');
+
+            // 13f. Real File Import (#btn-import-file -> IPC -> fs.readFileSync -> parseImportContent) preserves Prefix + Separator
+            await cdp.click('#btn-import');
+            await cdp.setValue('#import-initial-prefix', 'E2E_FILE');
+            await cdp.setValue('#import-initial-separator', ':');
+            await cdp.click('#btn-import-file');
+            await cdp.waitFor(`document.getElementById('import-review-modal-overlay').classList.contains('active')`, 'file import review open');
+            const filePrefill = await cdp.eval(`
+                return {
+                    prefix: document.getElementById('import-prefix-input').value,
+                    sep: document.getElementById('import-separator-input').value,
+                    listText: document.getElementById('import-review-new-list').textContent
+                };
+            `);
+            assert.strictEqual(filePrefill.prefix, 'E2E_FILE', 'File import should preserve prefix');
+            assert.strictEqual(filePrefill.sep, ':', 'File import should preserve separator');
+            assert.ok(filePrefill.listText.includes('E2E_FILE:DB:HOST'), 'File import should flatten with : and apply PREFIX:var');
+            await cdp.click('#import-review-confirm');
+            await cdp.waitFor(`!document.getElementById('import-review-modal-overlay').classList.contains('active')`, 'file import confirmed');
+
+            const snipCheck = await cdp.eval(`
+                const vars = await window.electronAPI.getEnvVars();
+                const prot = await window.electronAPI.getProtectedVars();
+                return {
+                    snipConn: vars.find(v => v.name === 'E2E_SNIP:ConnectionStrings:Default')?.value,
+                    snipRetry: vars.find(v => v.name === 'E2E_SNIP:RetryCount')?.value,
+                    kvPref: vars.find(v => v.name === 'E2E_KVPREF__HOST')?.value,
+                    filePref: vars.find(v => v.name === 'E2E_FILE:DB:HOST')?.value,
+                    fileSecretProtected: prot.includes('E2E_FILE:DB:SECRET_KEY')
+                };
+            `);
+            assert.strictEqual(snipCheck.snipConn, 'https://db.local/app');
+            assert.strictEqual(snipCheck.snipRetry, '3');
+            assert.strictEqual(snipCheck.kvPref, '10.0.0.1');
+            assert.strictEqual(snipCheck.filePref, 'file-host');
+            assert.strictEqual(snipCheck.fileSecretProtected, true, 'Sensitive key from file import should be auto-protected');
         });
 
         // 14. All Export Formats (JSON, CSV, TXT, ENV, HTML, PDF, DOCX) & Mask / Blank / Exclude Verification
@@ -1025,6 +1103,38 @@ async function runSuite() {
             await cdp.click('#confirm-action');
             await cdp.waitFor(`document.querySelectorAll('#env-table-body tr.var-row').length === 0`, 'bulk deleted rows removed');
             await cdp.click('#btn-clear-search');
+        });
+
+        // 19b. Auto-Update Version Badge & Notification Banner UI
+        await test('19b. Auto-Update UI: Version badge, check-for-updates & update notification banner states', async () => {
+            const pkgVer = require(path.join(projectRoot, 'package.json')).version;
+            const badgeText = await cdp.eval(`return document.getElementById('btn-app-version').textContent.trim();`);
+            assert.strictEqual(badgeText, `v${pkgVer}`, 'Version badge should show current package.json version');
+
+            // Clicking version badge checks for updates cleanly
+            await cdp.click('#btn-app-version');
+            await cdp.waitFor(`document.getElementById('btn-app-version').textContent.trim() === 'v${pkgVer}'`, 'version badge restored after check');
+
+            // Simulate update-available -> downloading -> downloaded -> dismiss
+            await cdp.eval(`
+                window.handleUpdateStatus({ status: 'available', currentVersion: '${pkgVer}', latestVersion: '9.9.9', canAutoInstall: true });
+            `);
+            assert.strictEqual(await cdp.eval(`return document.getElementById('update-banner').style.display;`), 'flex');
+            assert.ok(await cdp.eval(`return document.getElementById('update-banner-text').textContent.includes('v9.9.9');`));
+            assert.strictEqual(await cdp.eval(`return document.getElementById('btn-update-action').textContent.trim();`), 'Download & Install');
+
+            await cdp.eval(`
+                window.handleUpdateStatus({ status: 'downloading', currentVersion: '${pkgVer}', latestVersion: '9.9.9', canAutoInstall: true, percent: 65 });
+            `);
+            assert.strictEqual(await cdp.eval(`return document.getElementById('update-progress-fill').style.width;`), '65%');
+
+            await cdp.eval(`
+                window.handleUpdateStatus({ status: 'downloaded', currentVersion: '${pkgVer}', latestVersion: '9.9.9', canAutoInstall: true, percent: 100 });
+            `);
+            assert.strictEqual(await cdp.eval(`return document.getElementById('btn-update-action').textContent.trim();`), 'Restart & Install');
+
+            await cdp.click('#btn-update-dismiss');
+            assert.strictEqual(await cdp.eval(`return document.getElementById('update-banner').style.display;`), 'none');
         });
 
         // 20. Zero Console Errors & Zero Uncaught Exceptions

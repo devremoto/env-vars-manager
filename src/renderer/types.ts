@@ -6,7 +6,7 @@ export interface ElectronAPI {
     deleteEnvVar: (name: string, isSystem?: boolean) => Promise<{ success: boolean; error?: string }>;
     deleteVars: (names: string[], isSystem?: boolean) => Promise<{ success: boolean; count: number; error?: string }>;
     exportEnvVars: (vars: any[], format: string, isMasked: boolean, mode?: string, extraParam?: string, action?: string, excludeProtected?: boolean, maskBlank?: boolean) => Promise<{ success: boolean; filePath?: string; error?: string }>;
-    importEnvVars: () => Promise<{ success: boolean; vars?: EnvVar[]; error?: string }>;
+    importEnvVars: (separator?: string) => Promise<{ success: boolean; vars?: EnvVar[]; error?: string }>;
     getProtectedVars: () => Promise<string[]>;
     toggleProtectedVar: (name: string) => Promise<{ success: boolean; isProtected: boolean; error?: string }>;
     protectVars: (names: string[], protect: boolean) => Promise<{ success: boolean; error?: string }>;
@@ -29,6 +29,19 @@ export interface ElectronAPI {
     deleteHistory: (ids: string[]) => Promise<{ success: boolean; error?: string }>;
     deleteHistoryByDay: (dayISO: string) => Promise<{ success: boolean; count: number; error?: string }>;
     getOsVars: () => Promise<Record<string, Record<string, string>>>;
+    getAppVersion: () => Promise<string>;
+    checkForUpdates: () => Promise<{ success: boolean; status?: string; error?: string }>;
+    downloadUpdate: () => Promise<{ success: boolean; error?: string }>;
+    installUpdate: () => Promise<{ success: boolean }>;
+    onUpdateStatus: (callback: (payload: {
+        status: 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
+        currentVersion: string;
+        latestVersion?: string;
+        downloadUrl?: string;
+        canAutoInstall?: boolean;
+        percent?: number;
+        message?: string;
+    }) => void) => void;
     onEnvUpdated: (callback: (...args: any[]) => void) => void;
 }
 

@@ -10,6 +10,8 @@ import { GroupHandlers } from './ipc/group-handlers';
 import { EnvironmentHandlers } from './ipc/environment-handlers';
 import { ExportHandlers } from './ipc/export-handlers';
 import { HistoryHandlers } from './ipc/history-handlers';
+import { UpdateHandlers } from './ipc/update-handlers';
+import { UpdateService } from './services/update-service';
 import { expandEnvVars } from './utils/string-utils';
 
 export class IpcManager {
@@ -41,6 +43,8 @@ export class IpcManager {
         EnvironmentHandlers.register();
         ExportHandlers.register(getMainWindow);
         HistoryHandlers.register();
+        UpdateHandlers.register();
+        UpdateService.initialize(getMainWindow);
 
         // General settings resets or app cleanup
         ipcMain.handle('reset-app', async () => {

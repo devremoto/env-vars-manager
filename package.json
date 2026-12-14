@@ -43,6 +43,7 @@
   },
   "dependencies": {
     "docx": "^9.6.0",
+    "electron-updater": "^6.8.11",
     "pdfkit": "^0.17.2",
     "sqlite": "^5.1.1",
     "sqlite3": "^5.1.7",
@@ -93,7 +94,7 @@
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "include": "build/installer.nsh",
-      "artifactName": "${productName} Setup ${version}.${ext}"
+      "artifactName": "Environment-Variables-Manager-Setup-${version}.${ext}"
     },
     "publish": [
       {
@@ -109,7 +110,7 @@
       ],
       "icon": "build/icon.png",
       "category": "public.app-category.utilities",
-      "artifactName": "${productName}-${version}-mac-${arch}.${ext}"
+      "artifactName": "Environment-Variables-Manager-${version}-mac-${arch}.${ext}"
     },
     "linux": {
       "target": [
@@ -119,7 +120,7 @@
       "icon": "build/icon.png",
       "maintainer": "devremoto <devremoto@users.noreply.github.com>",
       "category": "Utility",
-      "artifactName": "${productName}-${version}-linux-${arch}.${ext}"
+      "artifactName": "Environment-Variables-Manager-${version}-linux-${arch}.${ext}"
     }
   }
 }
