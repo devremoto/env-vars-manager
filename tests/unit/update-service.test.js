@@ -4,6 +4,7 @@ const Module = require('module');
 
 let compareSemver;
 let selectAssetForPlatform;
+let UpdateService;
 
 describe('update-service.ts — semver comparison & cross-OS asset selection', () => {
     const origLoad = Module._load;
@@ -20,7 +21,7 @@ describe('update-service.ts — semver comparison & cross-OS asset selection', (
             }
             return origLoad.apply(this, arguments);
         };
-        ({ compareSemver, selectAssetForPlatform } = require('../../dist/main/services/update-service'));
+        ({ compareSemver, selectAssetForPlatform, UpdateService } = require('../../dist/main/services/update-service'));
     });
 
     after(() => {
@@ -60,6 +61,26 @@ describe('update-service.ts — semver comparison & cross-OS asset selection', (
         it('selects AppImage when running as AppImage and .deb otherwise on Linux', () => {
             assert.equal(selectAssetForPlatform(assets, 'linux', 'x64', true), 'https://dl/linux.AppImage');
             assert.equal(selectAssetForPlatform(assets, 'linux', 'x64', false), 'https://dl/linux.deb');
+        });
+    });
+
+    describe('UpdateService.checkForUpdates (test mode)', () => {
+        it('returns not-available and caches lastStatus with checkedAt timestamp', async () => {
+            const prev = process.env.ENV_VARS_TEST_MODE;
+            process.env.ENV_VARS_TEST_MODE = '1';
+            try {
+                const res = await UpdateService.checkForUpdates(false);
+                assert.equal(res.success, true);
+                assert.equal(res.status, 'not-available');
+                const cached = UpdateService.getLastStatus();
+                assert.ok(cached);
+                assert.equal(cached.status, 'not-available');
+                assert.equal(cached.currentVersion, '1.0.0');
+                assert.ok(cached.checkedAt && !Number.isNaN(Date.parse(cached.checkedAt)));
+            } finally {
+                if (prev === undefined) delete process.env.ENV_VARS_TEST_MODE;
+                else process.env.ENV_VARS_TEST_MODE = prev;
+            }
         });
     });
 });

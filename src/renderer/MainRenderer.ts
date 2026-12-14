@@ -9,6 +9,10 @@ import { TableView } from './ui-components/TableView.js';
 import { Explorer } from './ui-components/Explorer.js';
 import { ModalManager } from './ui-components/ModalManager.js';
 import { ContextMenu } from './ui-components/ContextMenu.js';
+import { UpdateStatusPayload } from './types.js';
+
+const REPO_URL = 'https://github.com/devremoto/env-vars-manager';
+const RELEASES_URL = 'https://github.com/devremoto/env-vars-manager/releases';
 
 export class MainRenderer {
     private tableView: TableView;
@@ -16,6 +20,9 @@ export class MainRenderer {
     private modalManager: ModalManager;
     private contextMenu: ContextMenu;
     private manualUpdateCheck = false;
+    private appVersion = '1.0.0';
+    private osSummary = '';
+    private lastUpdateStatus: UpdateStatusPayload | null = null;
 
     constructor() {
         debugLog('MainRenderer starting...');
@@ -93,6 +100,7 @@ export class MainRenderer {
         (window as any).updateToolbarButtons = () => this.updateToolbarButtons();
         (window as any).handleCopyFeedback = (btn: HTMLButtonElement) => handleCopyFeedback(btn);
         (window as any).handleUpdateStatus = (payload: any) => this.handleUpdateStatus(payload);
+        (window as any).openAboutModal = () => this.openAboutModal();
 
         this.setupGlobalListeners();
         this.setupUpdateListeners();
@@ -133,6 +141,13 @@ export class MainRenderer {
             $('os-cpus').textContent = osInfo.cpus.toString();
             $('os-uptime').textContent = osInfo.uptime;
 
+            this.osSummary = `${osInfo.type || osInfo.platform} (${osInfo.platform} • ${osInfo.arch})`;
+            if (osInfo.platform === 'darwin') {
+                document.body.classList.add('platform-darwin');
+            }
+            const aboutPlatform = document.getElementById('about-platform');
+            if (aboutPlatform) aboutPlatform.textContent = this.osSummary;
+
             // Update icon based on platform
             const osIcon = $('os-icon');
             if (osInfo.platform === 'win32') {
@@ -151,33 +166,122 @@ export class MainRenderer {
         try {
             if (!window.electronAPI?.getAppVersion) return;
             const version = await window.electronAPI.getAppVersion();
-            const btn = document.getElementById('btn-app-version');
-            if (btn && version) {
-                btn.textContent = `v${version}`;
+            if (version) {
+                this.appVersion = version;
+                const btn = document.getElementById('btn-app-version');
+                if (btn) btn.textContent = `v${version}`;
+                const aboutVer = document.getElementById('about-version');
+                if (aboutVer) aboutVer.textContent = `v${version}`;
+            }
+            if (window.electronAPI?.getLastUpdateStatus) {
+                const cached = await window.electronAPI.getLastUpdateStatus();
+                if (cached) {
+                    this.handleUpdateStatus(cached);
+                }
             }
         } catch {
             // ignore
         }
     }
 
+    private openAboutModal() {
+        const overlay = document.getElementById('about-overlay');
+        if (!overlay) return;
+        const aboutVer = document.getElementById('about-version');
+        if (aboutVer) aboutVer.textContent = `v${this.appVersion}`;
+        const aboutPlatform = document.getElementById('about-platform');
+        if (aboutPlatform && this.osSummary) aboutPlatform.textContent = this.osSummary;
+        this.renderAboutUpdateState(this.lastUpdateStatus);
+        overlay.classList.add('active');
+    }
+
+    private closeAboutModal() {
+        document.getElementById('about-overlay')?.classList.remove('active');
+    }
+
+    private async runManualUpdateCheck() {
+        const checkBtn = document.getElementById('btn-about-check-update') as HTMLButtonElement | null;
+        const statusEl = document.getElementById('about-update-status');
+        const iconEl = document.getElementById('about-update-icon');
+
+        this.manualUpdateCheck = true;
+        if (checkBtn) {
+            checkBtn.disabled = true;
+            checkBtn.textContent = '⏳ Checking...';
+        }
+        if (iconEl) iconEl.textContent = '⏳';
+        if (statusEl) statusEl.textContent = 'Checking for updates...';
+
+        try {
+            const res = await window.electronAPI.checkForUpdates();
+            if (!res.success && res.error) {
+                if (this.manualUpdateCheck) {
+                    this.manualUpdateCheck = false;
+                    this.renderAboutUpdateState({
+                        status: 'error',
+                        currentVersion: this.appVersion,
+                        message: res.error,
+                        checkedAt: new Date().toISOString()
+                    });
+                    showToast(`Update check failed: ${res.error}`, 'error');
+                }
+            }
+        } catch (err: any) {
+            const msg = err?.message || 'Unable to check for updates';
+            this.manualUpdateCheck = false;
+            this.renderAboutUpdateState({
+                status: 'error',
+                currentVersion: this.appVersion,
+                message: msg,
+                checkedAt: new Date().toISOString()
+            });
+            showToast(`Update check failed: ${msg}`, 'error');
+        } finally {
+            if (checkBtn) {
+                checkBtn.disabled = false;
+                checkBtn.textContent = '🔄 Check for Updates';
+            }
+        }
+    }
+
     private setupUpdateListeners() {
+        const aboutBtn = document.getElementById('btn-about');
         const versionBtn = document.getElementById('btn-app-version');
+        const aboutOverlay = document.getElementById('about-overlay');
+        const aboutClose = document.getElementById('about-close');
+        const aboutOk = document.getElementById('about-ok');
+        const checkBtn = document.getElementById('btn-about-check-update');
+        const repoBtn = document.getElementById('about-link-repo');
+        const releasesBtn = document.getElementById('about-link-releases');
         const dismissBtn = document.getElementById('btn-update-dismiss');
         const banner = document.getElementById('update-banner');
 
+        if (aboutBtn) {
+            aboutBtn.onclick = () => this.openAboutModal();
+        }
+
         if (versionBtn) {
-            versionBtn.onclick = async () => {
-                this.manualUpdateCheck = true;
-                versionBtn.textContent = 'Checking...';
-                try {
-                    const res = await window.electronAPI.checkForUpdates();
-                    if (!res.success && res.error) {
-                        showToast(`Update check failed: ${res.error}`, 'error');
-                    }
-                } finally {
-                    await this.loadAppVersion();
-                }
-            };
+            versionBtn.onclick = () => this.openAboutModal();
+        }
+
+        if (aboutClose) aboutClose.onclick = () => this.closeAboutModal();
+        if (aboutOk) aboutOk.onclick = () => this.closeAboutModal();
+        if (aboutOverlay) {
+            aboutOverlay.addEventListener('click', (e) => {
+                if (e.target === aboutOverlay) this.closeAboutModal();
+            });
+        }
+
+        if (checkBtn) {
+            checkBtn.onclick = () => this.runManualUpdateCheck();
+        }
+
+        if (repoBtn) {
+            repoBtn.onclick = () => window.electronAPI.openUrl(REPO_URL);
+        }
+
+        if (releasesBtn) {
+            releasesBtn.onclick = () => window.electronAPI.openUrl(RELEASES_URL);
         }
 
         if (dismissBtn && banner) {
@@ -191,15 +295,91 @@ export class MainRenderer {
         }
     }
 
-    private handleUpdateStatus(payload: {
-        status: 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
-        currentVersion: string;
-        latestVersion?: string;
-        downloadUrl?: string;
-        canAutoInstall?: boolean;
-        percent?: number;
-        message?: string;
-    }) {
+    private renderAboutUpdateState(payload: UpdateStatusPayload | null) {
+        const iconEl = document.getElementById('about-update-icon');
+        const statusEl = document.getElementById('about-update-status');
+        const lastCheckedEl = document.getElementById('about-last-checked');
+        const progressBar = document.getElementById('about-update-progress-bar');
+        const progressFill = document.getElementById('about-update-progress-fill');
+        const actionBtn = document.getElementById('btn-about-update-action') as HTMLButtonElement | null;
+        if (!statusEl || !actionBtn) return;
+
+        if (!payload) {
+            if (iconEl) iconEl.textContent = 'ℹ️';
+            statusEl.textContent = 'Click "Check for Updates" to look for a newer version.';
+            if (progressBar) progressBar.style.display = 'none';
+            actionBtn.style.display = 'none';
+            return;
+        }
+
+        if (lastCheckedEl && payload.checkedAt) {
+            try {
+                const timeStr = new Date(payload.checkedAt).toLocaleTimeString();
+                lastCheckedEl.textContent = `Last checked: ${timeStr}`;
+            } catch {
+                // ignore formatting error
+            }
+        }
+
+        if (payload.status === 'checking') {
+            if (iconEl) iconEl.textContent = '⏳';
+            statusEl.textContent = 'Checking for updates...';
+            if (progressBar) progressBar.style.display = 'none';
+            actionBtn.style.display = 'none';
+        } else if (payload.status === 'available') {
+            if (iconEl) iconEl.textContent = '🚀';
+            statusEl.textContent = `New version v${payload.latestVersion} available (current: v${payload.currentVersion}).`;
+            if (progressBar) progressBar.style.display = 'none';
+            actionBtn.style.display = 'inline-flex';
+            actionBtn.disabled = false;
+            actionBtn.textContent = payload.canAutoInstall ? 'Download & Install' : 'Download Update';
+            actionBtn.onclick = () => {
+                window.electronAPI.downloadUpdate();
+            };
+        } else if (payload.status === 'downloading') {
+            const pct = payload.percent ?? 0;
+            if (iconEl) iconEl.textContent = '⬇️';
+            statusEl.textContent = `Downloading v${payload.latestVersion || ''} (${pct}%)...`;
+            if (progressBar) progressBar.style.display = 'block';
+            if (progressFill) progressFill.style.width = `${pct}%`;
+            actionBtn.style.display = 'inline-flex';
+            actionBtn.disabled = true;
+            actionBtn.textContent = `Downloading ${pct}%`;
+        } else if (payload.status === 'downloaded') {
+            if (iconEl) iconEl.textContent = '✅';
+            statusEl.textContent = `Version v${payload.latestVersion || ''} is ready to install.`;
+            if (progressBar) progressBar.style.display = 'none';
+            actionBtn.style.display = 'inline-flex';
+            actionBtn.disabled = false;
+            actionBtn.textContent = 'Restart & Install';
+            actionBtn.onclick = () => {
+                window.electronAPI.installUpdate();
+            };
+        } else if (payload.status === 'not-available') {
+            if (iconEl) iconEl.textContent = '✅';
+            statusEl.textContent = payload.message || `You are on the latest version (v${payload.currentVersion}).`;
+            if (progressBar) progressBar.style.display = 'none';
+            actionBtn.style.display = 'none';
+        } else if (payload.status === 'error') {
+            if (iconEl) iconEl.textContent = '⚠️';
+            statusEl.textContent = payload.message || 'Unable to check for updates.';
+            if (progressBar) progressBar.style.display = 'none';
+            actionBtn.style.display = 'none';
+        }
+    }
+
+    private handleUpdateStatus(payload: UpdateStatusPayload) {
+        this.lastUpdateStatus = payload;
+
+        const updateDot = document.getElementById('about-update-dot');
+        if (updateDot) {
+            updateDot.style.display = (payload.status === 'available' || payload.status === 'downloaded')
+                ? 'inline-block'
+                : 'none';
+        }
+
+        this.renderAboutUpdateState(payload);
+
         const banner = document.getElementById('update-banner');
         const textEl = document.getElementById('update-banner-text');
         const iconEl = document.getElementById('update-banner-icon');
@@ -382,13 +562,13 @@ export class MainRenderer {
         // Export Dropdown Component
         new ExportDropdown('export-dropdown-container', {
             id: 'export-main',
-            onExport: async (format: string, isMasked: boolean) => {
+            onExport: async (format: string, isMasked: boolean, stripPrefix: boolean) => {
                 const varsToExport = this.getVarsToExport();
                 if (format === 'script') {
-                    this.modalManager.openScriptExportModal(varsToExport, isMasked);
+                    this.modalManager.openScriptExportModal(varsToExport, isMasked, stripPrefix);
                 } else {
-                    const action = (['html', 'pdf', 'json', 'csv', 'txt'].includes(format)) ? 'browser' : (format === 'docx' ? 'editor' : 'save');
-                    const res = await window.electronAPI.exportEnvVars(varsToExport, format, isMasked, undefined, undefined, action);
+                    const action = (['html', 'pdf', 'json', 'json-hierarchy', 'csv', 'txt'].includes(format)) ? 'browser' : (format === 'docx' ? 'editor' : 'save');
+                    const res = await window.electronAPI.exportEnvVars(varsToExport, format, isMasked, undefined, undefined, action, false, false, stripPrefix);
                     if (res?.success) {
                         if (action === 'save') showToast(`Exported ${format.toUpperCase()} successfully`);
                     } else if (res?.error && res.error !== 'cancelled' && res.error !== 'Cancelled') {

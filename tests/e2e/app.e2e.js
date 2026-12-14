@@ -888,17 +888,28 @@ async function runSuite() {
             assert.strictEqual(snipCheck.fileSecretProtected, true, 'Sensitive key from file import should be auto-protected');
         });
 
-        // 14. All Export Formats (JSON, CSV, TXT, ENV, HTML, PDF, DOCX) & Mask / Blank / Exclude Verification
-        await test('14. Exports: Verify file contents for JSON, CSV, TXT, ENV, HTML, PDF, DOCX & mask/exclude flags', async () => {
+        // 14. All Export Formats (JSON, JSON Hierarchy, CSV, TXT, ENV, HTML, PDF, DOCX) & Mask / Blank / Exclude Verification
+        await test('14. Exports: Verify file contents for JSON, JSON Hierarchy, CSV, TXT, ENV, HTML, PDF, DOCX & mask/exclude flags', async () => {
+            // Confirm Export dropdown exposes JSON Hierarchy (.json) and Strip Prefix checkbox
+            const dropdownCheck = await cdp.eval(`
+                return {
+                    hasJsonHierarchy: !!document.querySelector('#export-main-menu .dropdown-item[data-format="json-hierarchy"]'),
+                    hasStripPrefix: !!document.getElementById('export-main-strip-prefix')
+                };
+            `);
+            assert.strictEqual(dropdownCheck.hasJsonHierarchy, true, 'Export dropdown should expose JSON Hierarchy (.json)');
+            assert.strictEqual(dropdownCheck.hasStripPrefix, true, 'Export dropdown should expose Strip Prefix option');
+
             const sampleVars = [
                 { name: 'E2E_EXP__HOST', value: 'localhost', isProtected: false, groupName: 'E2E_EXP' },
                 { name: 'E2E_EXP__SECRET', value: '<top>&"secret"', isProtected: true, groupName: 'E2E_EXP' },
-                { name: 'E2E_EXP__ARR__1', value: 'first', isProtected: false, groupName: 'E2E_EXP' },
-                { name: 'E2E_EXP__ARR__2', value: 'second', isProtected: false, groupName: 'E2E_EXP' }
+                { name: 'E2E_EXP__CONN', value: 'Server=localhost;Database=app;Pwd=abc==', isProtected: false, groupName: 'E2E_EXP' },
+                { name: 'E2E_EXP:ARR:1', value: 'first', isProtected: false, groupName: 'E2E_EXP' },
+                { name: 'E2E_EXP:ARR:2', value: 'second', isProtected: false, groupName: 'E2E_EXP' }
             ];
 
-            // Verify HTML, PDF, DOCX, ENV, CSV, JSON (using editor/browser actions -> temp file written on disk)
-            for (const [fmt, action] of [['html', 'browser'], ['pdf', 'browser'], ['docx', 'editor'], ['env', 'editor'], ['csv', 'editor'], ['json', 'editor'], ['txt', 'editor']]) {
+            // Verify HTML, PDF, DOCX, ENV, CSV, JSON, JSON Hierarchy, TXT (using editor/browser actions -> temp file written on disk)
+            for (const [fmt, action] of [['html', 'browser'], ['pdf', 'browser'], ['docx', 'editor'], ['env', 'editor'], ['csv', 'editor'], ['json', 'editor'], ['json-hierarchy', 'editor'], ['txt', 'editor']]) {
                 const res = await cdp.eval(`
                     return await window.electronAPI.exportEnvVars(${JSON.stringify(sampleVars)}, ${JSON.stringify(fmt)}, true, undefined, undefined, ${JSON.stringify(action)}, false, false);
                 `);
@@ -918,12 +929,23 @@ async function runSuite() {
                 } else if (fmt === 'env') {
                     const envTxt = fs.readFileSync(res.filePath, 'utf-8');
                     assert.ok(envTxt.includes('# E2E_EXP__SECRET=********'), '.env should comment masked protected vars');
+                    assert.ok(envTxt.includes('E2E_EXP__CONN="Server=localhost;Database=app;Pwd=abc=="'), '.env should quote values containing "="');
+                } else if (fmt === 'txt') {
+                    const txtContent = fs.readFileSync(res.filePath, 'utf-8');
+                    assert.ok(txtContent.includes('E2E_EXP__HOST=localhost'), '.txt should keep plain values unquoted');
+                    assert.ok(txtContent.includes('E2E_EXP__CONN="Server=localhost;Database=app;Pwd=abc=="'), '.txt should wrap values containing "=" in quotes');
                 } else if (fmt === 'csv') {
                     const csv = fs.readFileSync(res.filePath, 'utf-8');
                     assert.ok(csv.startsWith('Name,Value,Group'), 'CSV missing header');
                 } else if (fmt === 'json') {
                     const parsed = JSON.parse(fs.readFileSync(res.filePath, 'utf-8'));
                     assert.strictEqual(parsed.find(v => v.name === 'E2E_EXP__SECRET').value, '********');
+                } else if (fmt === 'json-hierarchy') {
+                    const parsed = JSON.parse(fs.readFileSync(res.filePath, 'utf-8'));
+                    assert.strictEqual(parsed.E2E_EXP.HOST, 'localhost');
+                    assert.strictEqual(parsed.E2E_EXP.SECRET, '********');
+                    assert.strictEqual(parsed.E2E_EXP.CONN, 'Server=localhost;Database=app;Pwd=abc==');
+                    assert.deepStrictEqual(parsed.E2E_EXP.ARR, ['first', 'second']);
                 }
             }
 
@@ -942,6 +964,23 @@ async function runSuite() {
             exportedFiles.push(resBlank.filePath);
             const blankParsed = JSON.parse(fs.readFileSync(resBlank.filePath, 'utf-8'));
             assert.strictEqual(blankParsed.find(v => v.name === 'E2E_EXP__SECRET').value, '', 'maskBlank must mask with empty string');
+
+            // Verify stripPrefix = true strips the first prefix segment for TXT, JSON and JSON Hierarchy
+            const resStripHier = await cdp.eval(`
+                return await window.electronAPI.exportEnvVars(${JSON.stringify(sampleVars)}, 'json-hierarchy', true, undefined, undefined, 'editor', false, false, true);
+            `);
+            exportedFiles.push(resStripHier.filePath);
+            const strippedHier = JSON.parse(fs.readFileSync(resStripHier.filePath, 'utf-8'));
+            assert.strictEqual(strippedHier.HOST, 'localhost', 'stripPrefix should remove E2E_EXP prefix in json-hierarchy');
+            assert.strictEqual(strippedHier.SECRET, '********');
+            assert.deepStrictEqual(strippedHier.ARR, ['first', 'second']);
+
+            const resStripTxt = await cdp.eval(`
+                return await window.electronAPI.exportEnvVars(${JSON.stringify(sampleVars)}, 'txt', false, undefined, undefined, 'editor', false, false, true);
+            `);
+            exportedFiles.push(resStripTxt.filePath);
+            const strippedTxt = fs.readFileSync(resStripTxt.filePath, 'utf-8');
+            assert.ok(strippedTxt.includes('HOST=localhost') && strippedTxt.includes('ARR:1=first'), 'stripPrefix should strip prefix while preserving remaining separators in txt');
 
             // Verify unmasked HTML escapes < > & "
             const resUnmasked = await cdp.eval(`
@@ -985,6 +1024,12 @@ async function runSuite() {
             assert.ok(await cdp.eval(`return document.querySelectorAll('#env-datalist option').length >= 3;`), 'Default environments loaded on first click');
             await cdp.setValue('#appsettings-env-input', 'QA_E2E');
             assert.ok(await cdp.eval(`return document.getElementById('script-export-preview').textContent.includes('appsettings.QA_E2E.json');`));
+
+            // Toggle Strip Prefix in Script Export Modal and confirm sync with appsettings-include-prefix
+            await cdp.click('#export-strip-prefix');
+            assert.strictEqual(await cdp.eval(`return document.getElementById('appsettings-include-prefix').checked;`), false, 'Strip Prefix should uncheck appsettings-include-prefix');
+            await cdp.click('#export-strip-prefix');
+            assert.strictEqual(await cdp.eval(`return document.getElementById('appsettings-include-prefix').checked;`), true, 'Unchecking Strip Prefix should re-check appsettings-include-prefix');
 
             // Export appsettings via Editor action -> persists QA_E2E environment!
             await cdp.click('#export-action-editor');
@@ -1105,34 +1150,57 @@ async function runSuite() {
             await cdp.click('#btn-clear-search');
         });
 
-        // 19b. Auto-Update Version Badge & Notification Banner UI
-        await test('19b. Auto-Update UI: Version badge, check-for-updates & update notification banner states', async () => {
+        // 19b. About Menu, Manual Update Check & Notification Banner UI
+        await test('19b. About Menu & Auto-Update UI: About modal, manual check & update states', async () => {
             const pkgVer = require(path.join(projectRoot, 'package.json')).version;
             const badgeText = await cdp.eval(`return document.getElementById('btn-app-version').textContent.trim();`);
             assert.strictEqual(badgeText, `v${pkgVer}`, 'Version badge should show current package.json version');
 
-            // Clicking version badge checks for updates cleanly
-            await cdp.click('#btn-app-version');
-            await cdp.waitFor(`document.getElementById('btn-app-version').textContent.trim() === 'v${pkgVer}'`, 'version badge restored after check');
+            // 1. Open About modal from top About menu button and verify content
+            await cdp.click('#btn-about');
+            await cdp.waitFor(`document.getElementById('about-overlay').classList.contains('active')`, 'about modal opens from About menu');
+            assert.strictEqual(await cdp.eval(`return document.getElementById('about-version').textContent.trim();`), `v${pkgVer}`);
+            assert.ok(await cdp.eval(`return document.getElementById('about-platform').textContent.trim().length > 1;`));
 
-            // Simulate update-available -> downloading -> downloaded -> dismiss
+            // Close via Escape
+            await cdp.pressKey('Escape');
+            await cdp.waitFor(`!document.getElementById('about-overlay').classList.contains('active')`, 'about modal closes on Escape');
+
+            // 2. Open About modal from version badge and run manual Check for Updates
+            await cdp.click('#btn-app-version');
+            await cdp.waitFor(`document.getElementById('about-overlay').classList.contains('active')`, 'about modal opens from version badge');
+            await cdp.click('#btn-about-check-update');
+            await cdp.waitFor(`
+                !document.getElementById('btn-about-check-update').disabled &&
+                document.getElementById('about-update-status').textContent.includes('latest version')
+            `, 'manual update check completes and updates About status');
+            assert.ok(await cdp.eval(`return document.getElementById('about-last-checked').textContent.includes('Last checked:');`), 'last checked timestamp updated');
+
+            // 3. Simulate available -> downloading -> downloaded -> dismiss (verify both Banner & About modal + indicator dot)
             await cdp.eval(`
                 window.handleUpdateStatus({ status: 'available', currentVersion: '${pkgVer}', latestVersion: '9.9.9', canAutoInstall: true });
             `);
             assert.strictEqual(await cdp.eval(`return document.getElementById('update-banner').style.display;`), 'flex');
             assert.ok(await cdp.eval(`return document.getElementById('update-banner-text').textContent.includes('v9.9.9');`));
             assert.strictEqual(await cdp.eval(`return document.getElementById('btn-update-action').textContent.trim();`), 'Download & Install');
+            assert.strictEqual(await cdp.eval(`return document.getElementById('about-update-dot').style.display;`), 'inline-block');
+            assert.ok(await cdp.eval(`return document.getElementById('about-update-status').textContent.includes('v9.9.9');`));
+            assert.strictEqual(await cdp.eval(`return document.getElementById('btn-about-update-action').textContent.trim();`), 'Download & Install');
 
             await cdp.eval(`
                 window.handleUpdateStatus({ status: 'downloading', currentVersion: '${pkgVer}', latestVersion: '9.9.9', canAutoInstall: true, percent: 65 });
             `);
             assert.strictEqual(await cdp.eval(`return document.getElementById('update-progress-fill').style.width;`), '65%');
+            assert.strictEqual(await cdp.eval(`return document.getElementById('about-update-progress-fill').style.width;`), '65%');
 
             await cdp.eval(`
                 window.handleUpdateStatus({ status: 'downloaded', currentVersion: '${pkgVer}', latestVersion: '9.9.9', canAutoInstall: true, percent: 100 });
             `);
             assert.strictEqual(await cdp.eval(`return document.getElementById('btn-update-action').textContent.trim();`), 'Restart & Install');
+            assert.strictEqual(await cdp.eval(`return document.getElementById('btn-about-update-action').textContent.trim();`), 'Restart & Install');
 
+            await cdp.click('#about-ok');
+            await cdp.waitFor(`!document.getElementById('about-overlay').classList.contains('active')`, 'about modal closes via Close button');
             await cdp.click('#btn-update-dismiss');
             assert.strictEqual(await cdp.eval(`return document.getElementById('update-banner').style.display;`), 'none');
         });

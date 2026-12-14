@@ -93,6 +93,91 @@ describe('export-service.ts — ExportService', () => {
         assert.ok(txtText.includes('\nAPP__DB__PASSWORD=********\n'));
     });
 
+    it('quotes .txt and .env values containing "=" or newlines without mangling plain values', async () => {
+        const eqVars = [
+            { name: 'PLAIN_KEY', value: 'localhost', isProtected: false },
+            { name: 'CONN_STR', value: 'Server=.\\SQLEXPRESS;Database=app;Pwd=abc==', isProtected: false },
+            { name: 'QUERY_URL', value: 'https://api.local/v1?a=1&b=2', isProtected: false },
+            { name: 'QUOTED_EQ', value: 'a="hello"\nline2=ok', isProtected: false }
+        ];
+        const fTxt = path.join(tmpDir, 'equals.txt');
+        const res = await ExportService.handleExport(eqVars, 'txt', false, 'standard', '', 'save', false, false, fTxt);
+        assert.equal(res.success, true);
+        const lines = fs.readFileSync(fTxt, 'utf-8').split('\n');
+        assert.equal(lines[0], 'PLAIN_KEY=localhost');
+        assert.equal(lines[1], 'CONN_STR="Server=.\\SQLEXPRESS;Database=app;Pwd=abc=="');
+        assert.equal(lines[2], 'QUERY_URL="https://api.local/v1?a=1&b=2"');
+        assert.equal(lines[3], 'QUOTED_EQ="a=\\"hello\\"\\nline2=ok"');
+    });
+
+    it('exports json-hierarchy using __ and : separators as nested key-value JSON with array conversion', async () => {
+        const hierVars = [
+            { name: 'FLAT_KEY', value: 'simple', isProtected: false },
+            { name: 'APP__DB__HOST', value: 'db.local', isProtected: false },
+            { name: 'APP__DB__SECRET', value: 'top-secret', isProtected: true },
+            { name: 'APP:NODES:1:URL', value: 'https://n1', isProtected: false },
+            { name: 'APP:NODES:2:URL', value: 'https://n2', isProtected: false }
+        ];
+        const fHier = path.join(tmpDir, 'hierarchy.json');
+        const res = await ExportService.handleExport(hierVars, 'json-hierarchy', true, 'standard', '', 'save', false, false, fHier);
+        assert.equal(res.success, true);
+        const parsed = JSON.parse(fs.readFileSync(fHier, 'utf-8'));
+        assert.deepEqual(parsed, {
+            FLAT_KEY: 'simple',
+            APP: {
+                DB: {
+                    HOST: 'db.local',
+                    SECRET: '********'
+                },
+                NODES: [
+                    { URL: 'https://n1' },
+                    { URL: 'https://n2' }
+                ]
+            }
+        });
+    });
+
+    it('supports stripPrefix across txt, json, json-hierarchy, and script without double-stripping appsettings', async () => {
+        assert.equal(ExportService.stripVarPrefix('APP__DB__HOST'), 'DB__HOST');
+        assert.equal(ExportService.stripVarPrefix('APP:DB:HOST'), 'DB:HOST');
+        assert.equal(ExportService.stripVarPrefix('/ts:entra:tenantid'), 'entra:tenantid');
+        assert.equal(ExportService.stripVarPrefix('APP__PORT'), 'PORT');
+        assert.equal(ExportService.stripVarPrefix('SIMPLE'), 'SIMPLE');
+
+        const prefixedVars = [
+            { name: 'APP__DB__HOST', value: 'db.local', isProtected: false },
+            { name: '/ts:entra:tenantid', value: 'tid-1', isProtected: false },
+            { name: 'SIMPLE', value: 'plain', isProtected: false }
+        ];
+
+        const fTxt = path.join(tmpDir, 'stripped.txt');
+        await ExportService.handleExport(prefixedVars, 'txt', false, 'standard', '', 'save', false, false, fTxt, true);
+        const txtLines = fs.readFileSync(fTxt, 'utf-8').split('\n');
+        assert.deepEqual(txtLines, ['DB__HOST=db.local', 'entra:tenantid=tid-1', 'SIMPLE=plain']);
+
+        const fJson = path.join(tmpDir, 'stripped.json');
+        await ExportService.handleExport(prefixedVars, 'json', false, 'standard', '', 'save', false, false, fJson, true);
+        const jsonList = JSON.parse(fs.readFileSync(fJson, 'utf-8'));
+        assert.deepEqual(jsonList.map(v => v.name), ['DB__HOST', 'entra:tenantid', 'SIMPLE']);
+
+        const fHier = path.join(tmpDir, 'stripped-hier.json');
+        await ExportService.handleExport(prefixedVars, 'json-hierarchy', false, 'standard', '', 'save', false, false, fHier, true);
+        assert.deepEqual(JSON.parse(fs.readFileSync(fHier, 'utf-8')), {
+            DB: { HOST: 'db.local' },
+            entra: { tenantid: 'tid-1' },
+            SIMPLE: 'plain'
+        });
+
+        // appsettings with BOTH stripPrefix=true and includePrefix=false must strip only ONCE
+        const fApp = path.join(tmpDir, 'stripped-app.json');
+        await ExportService.handleExport(prefixedVars, 'script', false, 'appsettings', 'Prod|false', 'save', false, false, fApp, true);
+        assert.deepEqual(JSON.parse(fs.readFileSync(fApp, 'utf-8')), {
+            DB: { HOST: 'db.local' },
+            entra: { tenantid: 'tid-1' },
+            SIMPLE: 'plain'
+        });
+    });
+
     it('exports HTML with escaped special characters, group headers, and column headers', async () => {
         const fHtml = path.join(tmpDir, 'out.html');
         const res = await ExportService.handleExport(sampleVars, 'html', false, 'standard', '', 'save', false, false, fHtml);

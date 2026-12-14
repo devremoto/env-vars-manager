@@ -92,6 +92,7 @@ export class ModalManager {
                 else if (this.optimizeOverlay.classList.contains('active')) this.closeOptimizeModal();
                 else if ($('history-overlay').classList.contains('active')) $('history-overlay').classList.remove('active');
                 else if ($('os-vars-overlay').classList.contains('active')) $('os-vars-overlay').classList.remove('active');
+                else if ($('about-overlay')?.classList.contains('active')) $('about-overlay').classList.remove('active');
             }
         });
 
@@ -100,7 +101,7 @@ export class ModalManager {
             id: 'export-os',
             buttonClass: 'btn-secondary btn-sm',
             includeMask: true,
-            onExport: (format: string, isMasked: boolean) => this.handleOsExport(format, isMasked)
+            onExport: (format: string, isMasked: boolean, stripPrefix: boolean) => this.handleOsExport(format, isMasked, stripPrefix)
         });
 
         const osCheckAll = $('os-vars-check-all') as HTMLInputElement;
@@ -1279,7 +1280,7 @@ export class ModalManager {
         }
     }
 
-    private async handleOsExport(format: string, isMasked: boolean) {
+    private async handleOsExport(format: string, isMasked: boolean, stripPrefix: boolean = false) {
         const selectedKeys = this.osVarsSelectedKeys.size > 0 ? Array.from(this.osVarsSelectedKeys) : Object.keys(this.osVarsData);
         if (selectedKeys.length === 0) {
             showToast('No OS variables to export', 'warning');
@@ -1293,10 +1294,10 @@ export class ModalManager {
         }));
 
         if (format === 'script') {
-            this.openScriptExportModal(dataToExport, isMasked);
+            this.openScriptExportModal(dataToExport, isMasked, stripPrefix);
         } else {
-            const action = (['html', 'pdf', 'json', 'csv', 'txt'].includes(format)) ? 'browser' : (format === 'docx' ? 'editor' : 'save');
-            const res = await window.electronAPI.exportEnvVars(dataToExport, format, isMasked, undefined, undefined, action);
+            const action = (['html', 'pdf', 'json', 'json-hierarchy', 'csv', 'txt'].includes(format)) ? 'browser' : (format === 'docx' ? 'editor' : 'save');
+            const res = await window.electronAPI.exportEnvVars(dataToExport, format, isMasked, undefined, undefined, action, false, false, stripPrefix);
             if (res?.success) {
                 if (action === 'save') showToast(`Exported ${format.toUpperCase()} successfully`);
             } else if (res?.error && res.error !== 'cancelled' && res.error !== 'Cancelled') {
@@ -1305,7 +1306,7 @@ export class ModalManager {
         }
     }
 
-    openScriptExportModal(vars: any[], isMasked: boolean) {
+    openScriptExportModal(vars: any[], isMasked: boolean, stripPrefix: boolean = false) {
         const overlay = $('script-export-overlay');
         if (!overlay) return;
 
@@ -1317,9 +1318,19 @@ export class ModalManager {
         const maskCheckbox = $('export-mask-protected') as HTMLInputElement;
         const maskBlankCheckbox = $('export-mask-blank') as HTMLInputElement;
         const excludeCheckbox = $('export-exclude-protected') as HTMLInputElement;
+        const stripPrefixCheckbox = $('export-strip-prefix') as HTMLInputElement;
         const githubRepoInput = $('github-repo-input') as HTMLInputElement;
         const appSettingsEnvInput = $('appsettings-env-input') as HTMLInputElement;
         const appSettingsIncludePrefixInput = $('appsettings-include-prefix') as HTMLInputElement;
+
+        if (stripPrefixCheckbox) stripPrefixCheckbox.checked = stripPrefix;
+        if (appSettingsIncludePrefixInput) appSettingsIncludePrefixInput.checked = !stripPrefix;
+
+        const stripVarPrefix = (rawName: string): string => {
+            const cleaned = String(rawName ?? '').replace(/^(__|:)+/, '');
+            const match = cleaned.match(/^.+?(__|:)(.+)$/);
+            return match ? match[2] : rawName;
+        };
 
         const activeBtn = overlay.querySelector('.export-mode-btn.active') as HTMLElement;
         let currentMode = activeBtn?.dataset.mode || 'standard';
@@ -1381,7 +1392,8 @@ export class ModalManager {
                 const repo = githubInput?.value || '';
                 const repoFlag = repo ? ` --repo ${repo}` : '';
                 const env = appSettingsEnvInput?.value || '';
-                const includePrefix = appSettingsIncludePrefixInput?.checked ?? true;
+                const currentStripPrefix = stripPrefixCheckbox?.checked ?? false;
+                const includePrefix = !currentStripPrefix && (appSettingsIncludePrefixInput?.checked ?? true);
 
                 if (currentMode === 'github') {
                     text += `echo Y | gh auth login --web --git-protocol https\n\n`;
@@ -1394,11 +1406,7 @@ export class ModalManager {
                     // Build hierarchy and handle array conversion (matching main.ts logic)
                     const data: any = {};
                     sample.forEach(v => {
-                        let name = v.name;
-                        if (!includePrefix) {
-                            const parts = name.split(/__|:/).filter((p: string) => !!p);
-                            if (parts.length > 1) name = parts.slice(1).join('__');
-                        }
+                        let name = includePrefix ? v.name : stripVarPrefix(v.name);
 
                         const val = (v.isProtected && isActiveMasking) ? maskString : v.value;
                         const pathParts = name.split(/__|:/).filter((p: string) => !!p);
@@ -1443,34 +1451,36 @@ export class ModalManager {
                     // Linux format: cat <<EOF >> ~/.bashrc
                     text += `cat <<EOF >> ~/.bashrc\n`;
                     sample.forEach(v => {
+                        const varName = currentStripPrefix ? stripVarPrefix(v.name) : v.name;
                         const val = (v.isProtected && isActiveMasking) ? maskString : v.value;
-                        text += `export ${v.name}="${val}"\n`;
+                        text += `export ${varName}="${val}"\n`;
                     });
                     if (filteredVars.length > 3) text += `# ... and ${filteredVars.length - 3} more\n`;
                     text += `EOF\n\nsource ~/.bashrc\n`;
                 } else {
                     sample.forEach(v => {
+                        const varName = currentStripPrefix ? stripVarPrefix(v.name) : v.name;
                         const val = (v.isProtected && isActiveMasking) ? maskString : v.value;
                         if (currentMode === 'standard') {
                             if (isWin) {
                                 if (winCmd === 'setx') {
-                                    text += `setx ${v.name} "${val}"\n`;
+                                    text += `setx ${varName} "${val}"\n`;
                                 } else if (winCmd === 'powershell') {
-                                    text += `[Environment]::SetEnvironmentVariable("${v.name}", "${val}", "User")\n`;
+                                    text += `[Environment]::SetEnvironmentVariable("${varName}", "${val}", "User")\n`;
                                 } else {
-                                    text += `set ${v.name}=${val}\n`;
+                                    text += `set ${varName}=${val}\n`;
                                 }
                             } else {
-                                text += `export ${v.name}="${val}"\n`;
+                                text += `export ${varName}="${val}"\n`;
                             }
                         } else if (currentMode === 'aws') {
-                            text += `export AWS_${v.name.toUpperCase()}="${val}"\n`;
+                            text += `export AWS_${varName.toUpperCase()}="${val}"\n`;
                         } else if (currentMode === 'azure') {
-                            text += `az configure --defaults ${v.name}="${val}"\n`;
+                            text += `az configure --defaults ${varName}="${val}"\n`;
                         } else if (currentMode === 'terraform') {
-                            text += `${v.name.toLowerCase()} = "${val}"\n`;
+                            text += `${varName.toLowerCase()} = "${val}"\n`;
                         } else if (currentMode === 'github') {
-                            text += `gh secret set ${v.name} -b"${val}"${repoFlag}\n`;
+                            text += `gh secret set ${varName} -b"${val}"${repoFlag}\n`;
                         }
                     });
                     if (filteredVars.length > 3 && currentMode !== 'appsettings') text += `# ... and ${filteredVars.length - 3} more\n`;
@@ -1501,7 +1511,22 @@ export class ModalManager {
         if (winCmdSelect) winCmdSelect.onchange = updatePreview;
         if (githubRepoInput) githubRepoInput.oninput = updatePreview;
         if (appSettingsEnvInput) appSettingsEnvInput.oninput = updatePreview;
-        if (appSettingsIncludePrefixInput) appSettingsIncludePrefixInput.onchange = updatePreview;
+        if (stripPrefixCheckbox) {
+            stripPrefixCheckbox.onchange = () => {
+                if (appSettingsIncludePrefixInput) {
+                    appSettingsIncludePrefixInput.checked = !stripPrefixCheckbox.checked;
+                }
+                updatePreview();
+            };
+        }
+        if (appSettingsIncludePrefixInput) {
+            appSettingsIncludePrefixInput.onchange = () => {
+                if (stripPrefixCheckbox) {
+                    stripPrefixCheckbox.checked = !appSettingsIncludePrefixInput.checked;
+                }
+                updatePreview();
+            };
+        }
         const syncCheckboxes = () => {
             const isMasterOn = maskCheckbox?.checked ?? false;
             if (maskBlankCheckbox) {
@@ -1582,7 +1607,8 @@ export class ModalManager {
 
             const currentExclude = excludeCheckbox?.checked ?? false;
             const currentBlank = maskBlankCheckbox?.checked ?? false;
-            const res = await (window as any).electronAPI.exportEnvVars(vars, 'script', currentMasked, currentMode, extra, action, currentExclude, currentBlank);
+            const currentStripPrefix = stripPrefixCheckbox?.checked ?? false;
+            const res = await (window as any).electronAPI.exportEnvVars(vars, 'script', currentMasked, currentMode, extra, action, currentExclude, currentBlank, currentStripPrefix);
             if (res.success) {
                 if (action === 'save') showToast('Exported successfully');
                 close();

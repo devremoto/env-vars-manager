@@ -2,7 +2,7 @@ import { $ } from '../utils.js';
 
 export interface ExportDropdownOptions {
     id: string;
-    onExport: (format: string, isMasked: boolean) => void;
+    onExport: (format: string, isMasked: boolean, stripPrefix: boolean) => void;
     includeMask?: boolean;
     buttonClass?: string;
     label?: string;
@@ -27,9 +27,10 @@ export class ExportDropdown {
         this.container.innerHTML = `
             <div class="dropdown">
                 <button class="btn ${buttonClass}" id="${id}-btn">${label}</button>
-                <div class="dropdown-menu" id="${id}-menu" style="display: none; top: 100%; right: 0; min-width: 160px;">
+                <div class="dropdown-menu" id="${id}-menu" style="display: none; top: 100%; right: 0; min-width: 195px;">
                     <div class="dropdown-item" data-format="txt">Text (.txt)</div>
                     <div class="dropdown-item" data-format="json">JSON (.json)</div>
+                    <div class="dropdown-item" data-format="json-hierarchy">JSON Hierarchy (.json)</div>
                     <div class="dropdown-item" data-format="env">Env File (.env)</div>
                     <div class="dropdown-item" data-format="csv">CSV (.csv)</div>
                     <div class="menu-sep"></div>
@@ -37,14 +38,18 @@ export class ExportDropdown {
                     <div class="dropdown-item" data-format="pdf">PDF (.pdf)</div>
                     <div class="dropdown-item" data-format="docx">Word (.docx)</div>
                     <div class="dropdown-item" data-format="script">Executable Script (.cmd/.sh)</div>
-                    ${includeMask ? `
                     <div class="menu-sep"></div>
-                    <div style="padding: 4px 12px; font-size: 11px;">
+                    <div style="padding: 6px 12px; font-size: 11px; display: flex; flex-direction: column; gap: 6px;">
+                        ${includeMask ? `
                         <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
                             <input type="checkbox" id="${id}-mask" checked /> 
                             <span>Mask Protected</span>
+                        </label>` : ''}
+                        <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;" title="Ignore the first prefix segment (e.g. PREFIX__VAR -> VAR)">
+                            <input type="checkbox" id="${id}-strip-prefix" />
+                            <span>Strip Prefix</span>
                         </label>
-                    </div>` : ''}
+                    </div>
                 </div>
             </div>
         `;
@@ -66,7 +71,8 @@ export class ExportDropdown {
                 const format = el.getAttribute('data-format');
                 if (format) {
                     const isMasked = (document.getElementById(`${this.options.id}-mask`) as HTMLInputElement)?.checked ?? false;
-                    this.options.onExport(format, isMasked);
+                    const stripPrefix = (document.getElementById(`${this.options.id}-strip-prefix`) as HTMLInputElement)?.checked ?? false;
+                    this.options.onExport(format, isMasked, stripPrefix);
                 }
                 this.close();
             };

@@ -10,6 +10,7 @@ export interface UpdateStatusPayload {
     canAutoInstall?: boolean;
     percent?: number;
     message?: string;
+    checkedAt?: string;
 }
 
 export interface GitHubReleaseAsset {
@@ -93,7 +94,7 @@ export function selectAssetForPlatform(
     return undefined;
 }
 
-function fetchLatestGitHubRelease(): Promise<GitHubReleaseInfo> {
+function fetchLatestGitHubRelease(): Promise<GitHubReleaseInfo | null> {
     return new Promise((resolve, reject) => {
         const req = https.get(
             {
@@ -109,6 +110,10 @@ function fetchLatestGitHubRelease(): Promise<GitHubReleaseInfo> {
                 let body = '';
                 res.on('data', chunk => { body += chunk; });
                 res.on('end', () => {
+                    if (res.statusCode === 404) {
+                        resolve(null);
+                        return;
+                    }
                     if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
                         try {
                             resolve(JSON.parse(body));
@@ -136,6 +141,7 @@ export class UpdateService {
     private static lastNotifiedVersion: string | null = null;
     private static lastStatus: UpdateStatusPayload | null = null;
     private static manualFallbackUrl: string | null = null;
+    private static isSilentCheck = true;
 
     /**
      * Windows NSIS and Linux AppImage support seamless unsigned in-place auto-update.
@@ -218,12 +224,14 @@ export class UpdateService {
                 autoUpdater.on('error', (err: any) => {
                     // Fall back to GitHub Releases API check if electron-updater hits a metadata/signature error
                     console.warn('[UpdateService] electron-updater error, falling back to GitHub Releases check:', err?.message);
-                    this.checkViaGitHubApi(true).catch(() => {
-                        this.emitStatus({
-                            status: 'error',
-                            currentVersion: app.getVersion(),
-                            message: err?.message || 'Update check failed'
-                        });
+                    this.checkViaGitHubApi(this.isSilentCheck).catch((fallbackErr: any) => {
+                        if (!this.isSilentCheck) {
+                            this.emitStatus({
+                                status: 'error',
+                                currentVersion: app.getVersion(),
+                                message: fallbackErr?.message || err?.message || 'Update check failed'
+                            });
+                        }
                     });
                 });
             } catch (err: any) {
@@ -249,42 +257,64 @@ export class UpdateService {
         return this.lastStatus;
     }
 
-    static async checkForUpdates(silent = false): Promise<{ success: boolean; status?: string; error?: string }> {
+    static async checkForUpdates(silent = false): Promise<{ success: boolean; status?: string; latestVersion?: string; currentVersion?: string; message?: string; error?: string }> {
+        this.isSilentCheck = silent;
+        const currentVersion = app.getVersion();
+
         if (process.env.ENV_VARS_TEST_MODE === '1') {
             const payload: UpdateStatusPayload = {
                 status: 'not-available',
-                currentVersion: app.getVersion(),
-                message: 'You are on the latest version.'
+                currentVersion,
+                message: 'You are on the latest version.',
+                checkedAt: new Date().toISOString()
             };
             this.emitStatus(payload);
-            return { success: true, status: 'not-available' };
+            return { success: true, status: 'not-available', currentVersion, message: payload.message };
         }
 
         try {
             if (this.autoUpdater && this.supportsInPlaceAutoUpdate()) {
                 await this.autoUpdater.checkForUpdates();
-                return { success: true, status: this.lastStatus?.status || 'checking' };
+                return {
+                    success: true,
+                    status: this.lastStatus?.status || 'checking',
+                    currentVersion,
+                    latestVersion: this.lastStatus?.latestVersion,
+                    message: this.lastStatus?.message
+                };
             }
             return await this.checkViaGitHubApi(silent);
         } catch (err: any) {
             if (!silent) {
                 this.emitStatus({
                     status: 'error',
-                    currentVersion: app.getVersion(),
+                    currentVersion,
                     message: err?.message || 'Unable to check for updates'
                 });
             }
-            return { success: false, error: err?.message || 'Unable to check for updates' };
+            return { success: false, currentVersion, error: err?.message || 'Unable to check for updates' };
         }
     }
 
-    private static async checkViaGitHubApi(silent = false): Promise<{ success: boolean; status?: string; error?: string }> {
+    private static async checkViaGitHubApi(silent = false): Promise<{ success: boolean; status?: string; latestVersion?: string; currentVersion?: string; message?: string; error?: string }> {
         const currentVersion = app.getVersion();
         if (!silent) {
             this.emitStatus({ status: 'checking', currentVersion });
         }
 
         const release = await fetchLatestGitHubRelease();
+        if (!release) {
+            const msg = 'You are on the latest version (no published releases found yet).';
+            if (!silent) {
+                this.emitStatus({
+                    status: 'not-available',
+                    currentVersion,
+                    message: msg
+                });
+            }
+            return { success: true, status: 'not-available', currentVersion, message: msg };
+        }
+
         const latestVersion = String(release.tag_name || '').replace(/^v/i, '');
 
         if (latestVersion && compareSemver(latestVersion, currentVersion) > 0) {
@@ -292,25 +322,29 @@ export class UpdateService {
             const downloadUrl = directAsset || release.html_url || `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
             this.manualFallbackUrl = downloadUrl;
             this.notifyNewVersion(latestVersion);
+            const msg = `Version v${latestVersion} is available.`;
             this.emitStatus({
                 status: 'available',
                 currentVersion,
                 latestVersion,
                 canAutoInstall: false,
                 downloadUrl,
-                message: `Version v${latestVersion} is available.`
+                releaseNotes: typeof release.body === 'string' ? release.body.slice(0, 600) : undefined,
+                message: msg
             });
-            return { success: true, status: 'available' };
+            return { success: true, status: 'available', currentVersion, latestVersion, message: msg };
         }
 
+        const upToDateMsg = 'You are on the latest version.';
         if (!silent) {
             this.emitStatus({
                 status: 'not-available',
                 currentVersion,
-                message: 'You are on the latest version.'
+                latestVersion: latestVersion || currentVersion,
+                message: upToDateMsg
             });
         }
-        return { success: true, status: 'not-available' };
+        return { success: true, status: 'not-available', currentVersion, latestVersion: latestVersion || currentVersion, message: upToDateMsg };
     }
 
     static async downloadUpdate(): Promise<{ success: boolean; error?: string }> {
@@ -365,10 +399,14 @@ export class UpdateService {
     }
 
     private static emitStatus(payload: UpdateStatusPayload) {
-        this.lastStatus = payload;
+        const enriched: UpdateStatusPayload = {
+            ...payload,
+            checkedAt: payload.checkedAt || (payload.status !== 'checking' ? new Date().toISOString() : undefined)
+        };
+        this.lastStatus = enriched;
         BrowserWindow.getAllWindows().forEach(win => {
             if (!win.isDestroyed()) {
-                win.webContents.send('update-status', payload);
+                win.webContents.send('update-status', enriched);
             }
         });
     }

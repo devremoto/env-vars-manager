@@ -177,8 +177,16 @@ export function parseImportText(rawText: string, separator: string = '__'): EnvV
         const firstEqual = trimmed.indexOf('=');
         if (firstEqual > 0) {
             const name = trimmed.substring(0, firstEqual).trim();
-            const value = trimmed.substring(firstEqual + 1).trim()
-                .replace(/^['"](.*)['"]$/, '$1');
+            const rawVal = trimmed.substring(firstEqual + 1).trim();
+            let value = rawVal;
+            if (rawVal.startsWith('"') && rawVal.endsWith('"') && rawVal.length >= 2) {
+                const inner = rawVal.slice(1, -1);
+                value = /\\["\\rn]/.test(inner)
+                    ? inner.replace(/\\(["\\rn])/g, (_m, ch) => ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch)
+                    : inner;
+            } else if (rawVal.startsWith("'") && rawVal.endsWith("'") && rawVal.length >= 2) {
+                value = rawVal.slice(1, -1);
+            }
             if (name) vars.push({ name, value, isSystem: false });
         }
     });

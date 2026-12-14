@@ -204,8 +204,16 @@ export function parseImportContent(content: string, ext: string, separator: stri
             const idx = trimmed.indexOf('=');
             if (idx > 0) {
                 const name = trimmed.substring(0, idx).trim();
-                const value = trimmed.substring(idx + 1).trim()
-                    .replace(/(^['"](.*)['"]$)/, '$2');
+                const rawVal = trimmed.substring(idx + 1).trim();
+                let value = rawVal;
+                if (rawVal.startsWith('"') && rawVal.endsWith('"') && rawVal.length >= 2) {
+                    const inner = rawVal.slice(1, -1);
+                    value = /\\["\\rn]/.test(inner)
+                        ? inner.replace(/\\(["\\rn])/g, (_m, ch) => ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch)
+                        : inner;
+                } else if (rawVal.startsWith("'") && rawVal.endsWith("'") && rawVal.length >= 2) {
+                    value = rawVal.slice(1, -1);
+                }
                 if (name) vars.push({ name, value });
             }
         });
@@ -216,7 +224,7 @@ export function parseImportContent(content: string, ext: string, separator: stri
 
 export class ExportHandlers {
     static register(getMainWindow: () => BrowserWindow | null) {
-        ipcMain.handle('export-env-vars', async (_event, vars, format, isMasked, mode = 'standard', extraParam = '', action, excludeProtected = false, maskBlank = false) => {
+        ipcMain.handle('export-env-vars', async (_event, vars, format, isMasked, mode = 'standard', extraParam = '', action, excludeProtected = false, maskBlank = false, stripPrefix = false) => {
             const mainWindow = getMainWindow();
             if (!mainWindow) return { success: false, error: 'No main window' };
 
@@ -240,6 +248,9 @@ export class ExportHandlers {
                     defaultExt = isWin ? 'bat' : 'sh';
                     fileName = `export.${defaultExt}`;
                 }
+            } else if (format === 'json-hierarchy') {
+                defaultExt = 'json';
+                fileName = 'env-vars-hierarchy.json';
             } else if (format === 'env') {
                 defaultExt = 'env';
                 fileName = '.env';
@@ -248,7 +259,7 @@ export class ExportHandlers {
             // Format-specific defaults per Export Handling Strategy
             let finalAction = action;
             if (!finalAction) {
-                if (['html', 'pdf', 'json'].includes(format)) finalAction = 'browser';
+                if (['html', 'pdf', 'json', 'json-hierarchy'].includes(format)) finalAction = 'browser';
                 else if (format === 'docx') finalAction = 'editor';
                 else finalAction = 'save';
             }
@@ -260,7 +271,7 @@ export class ExportHandlers {
 
             if (finalAction === 'save') {
                 const filters: { name: string; extensions: string[] }[] = [];
-                if (format === 'json') filters.push({ name: 'JSON', extensions: ['json'] });
+                if (format === 'json' || format === 'json-hierarchy') filters.push({ name: 'JSON', extensions: ['json'] });
                 else if (format === 'csv') filters.push({ name: 'CSV', extensions: ['csv'] });
                 else if (format === 'txt') filters.push({ name: 'Text', extensions: ['txt'] });
                 else if (format === 'env') filters.push({ name: 'Env File', extensions: ['env'] });
@@ -294,7 +305,8 @@ export class ExportHandlers {
                 finalAction,
                 excludeProtected,
                 maskBlank,
-                filePath
+                filePath,
+                stripPrefix
             );
         });
 

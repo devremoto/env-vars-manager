@@ -14,6 +14,13 @@ function escapeHtml(text: string): string {
 }
 
 export class ExportService {
+    static stripVarPrefix(name: string): string {
+        const raw = String(name ?? '');
+        const cleaned = raw.replace(/^(__|:)+/, '');
+        const match = cleaned.match(/^.+?(__|:)(.+)$/);
+        return match ? match[2] : raw;
+    }
+
     static async handleExport(
         vars: any[],
         format: string,
@@ -23,7 +30,8 @@ export class ExportService {
         finalAction: string,
         excludeProtected: boolean,
         maskBlank: boolean,
-        filePath: string | undefined
+        filePath: string | undefined,
+        stripPrefix: boolean = false
     ): Promise<{ success: boolean; filePath?: string; error?: string }> {
         try {
             const isTestMode = process.env.ENV_VARS_TEST_MODE === '1';
@@ -33,6 +41,7 @@ export class ExportService {
             const maskString = maskBlank ? '' : '********';
             const maskedVars = varsToProcess.map(v => ({
                 ...v,
+                name: stripPrefix ? this.stripVarPrefix(v.name) : v.name,
                 value: (v.isProtected && isMasked) ? maskString : (v.value ?? '')
             }));
 
@@ -40,6 +49,17 @@ export class ExportService {
                 const content = JSON.stringify(maskedVars, null, 2);
                 if (finalAction === 'browser') {
                     openInBrowserWithLocalServer(content, 'application/json', 'export.json');
+                    return { success: true };
+                }
+                if (filePath) fs.writeFileSync(filePath, content, 'utf-8');
+                if (finalAction === 'editor' && filePath) openPathSafe(filePath);
+                return { success: true, filePath };
+            }
+
+            if (format === 'json-hierarchy') {
+                const content = JSON.stringify(this.buildHierarchicalJson(maskedVars, true), null, 2) + '\n';
+                if (finalAction === 'browser') {
+                    openInBrowserWithLocalServer(content, 'application/json', 'export-hierarchy.json');
                     return { success: true };
                 }
                 if (filePath) fs.writeFileSync(filePath, content, 'utf-8');
@@ -60,7 +80,8 @@ export class ExportService {
 
             if (format === 'txt' || format === 'env') {
                 const content = maskedVars.map(v => {
-                    const line = `${v.name}=${v.value}`;
+                    const formattedValue = this.formatKeyValueValue(v.value);
+                    const line = `${v.name}=${formattedValue}`;
                     return (v.isProtected && isMasked) ? (format === 'env' ? `# ${line}` : line) : line;
                 }).join('\n');
                 if (finalAction === 'browser') {
@@ -73,7 +94,7 @@ export class ExportService {
             }
 
             if (format === 'script') {
-                const content = this.generateScript(maskedVars, mode, extraParam);
+                const content = this.generateScript(maskedVars, mode, extraParam, stripPrefix);
                 if (finalAction === 'browser') {
                     let [targetOs, winCmd] = (mode === 'standard' || mode === 'aws' || mode === 'azure' || mode === 'terraform')
                         ? (extraParam || '|').split('|')
@@ -241,53 +262,76 @@ export class ExportService {
         }
     }
 
-    private static generateScript(maskedVars: any[], mode: string, extraParam: string): string {
+    private static formatKeyValueValue(rawValue: any): string {
+        const val = String(rawValue ?? '');
+        const hasQuotesOrNewlines = val.includes('"') || val.includes('\n') || val.includes('\r');
+        if (val.includes('=') || hasQuotesOrNewlines) {
+            const escaped = hasQuotesOrNewlines
+                ? val
+                    .replace(/\\/g, '\\\\')
+                    .replace(/"/g, '\\"')
+                    .replace(/\r/g, '\\r')
+                    .replace(/\n/g, '\\n')
+                : val;
+            return `"${escaped}"`;
+        }
+        return val;
+    }
+
+    static buildHierarchicalJson(maskedVars: any[], includePrefix: boolean = true): any {
+        const data: any = {};
+        maskedVars.forEach(v => {
+            let name = String(v.name ?? '');
+            if (!includePrefix) {
+                name = this.stripVarPrefix(name);
+            }
+
+            const val = v.value;
+            const pathParts = name.split(/__|:/).filter((p: string) => !!p);
+            if (pathParts.length === 0) {
+                if (name) data[name] = val;
+                return;
+            }
+
+            let curr = data;
+            for (let i = 0; i < pathParts.length; i++) {
+                const seg = pathParts[i];
+                if (i === pathParts.length - 1) {
+                    curr[seg] = val;
+                } else {
+                    if (!curr[seg] || typeof curr[seg] !== 'object') curr[seg] = {};
+                    curr = curr[seg];
+                }
+            }
+        });
+
+        const convertToArray = (obj: any): any => {
+            if (obj === null || typeof obj !== 'object') return obj;
+            const keys = Object.keys(obj);
+            const isAllNumeric = keys.length > 0 && keys.every(k => /^\d+$/.test(k));
+            if (isAllNumeric) {
+                const sortedKeys = keys.map(Number).sort((a, b) => a - b);
+                const minKey = sortedKeys[0];
+                const arr: any[] = [];
+                keys.forEach(k => {
+                    const index = parseInt(k, 10);
+                    const arrayIdx = minKey === 1 ? index - 1 : index;
+                    if (arrayIdx >= 0) arr[arrayIdx] = convertToArray(obj[k]);
+                });
+                return arr;
+            }
+            Object.keys(obj).forEach(k => { obj[k] = convertToArray(obj[k]); });
+            return obj;
+        };
+
+        return convertToArray(data);
+    }
+
+    private static generateScript(maskedVars: any[], mode: string, extraParam: string, alreadyStripped: boolean = false): string {
         if (mode === 'appsettings') {
-            const [env, includePrefixStr] = (extraParam || '').split('|');
-            const includePrefix = includePrefixStr !== 'false';
-            
-            const data: any = {};
-            maskedVars.forEach(v => {
-                let name = v.name;
-                if (!includePrefix) {
-                    const parts = name.split(/__|:/).filter((p: string) => !!p);
-                    if (parts.length > 1) name = parts.slice(1).join('__');
-                }
-                
-                const val = v.value;
-                const pathParts = name.split(/__|:/).filter((p: string) => !!p);
-                let curr = data;
-                for (let i = 0; i < pathParts.length; i++) {
-                    const seg = pathParts[i];
-                    if (i === pathParts.length - 1) {
-                        curr[seg] = val;
-                    } else {
-                        if (!curr[seg] || typeof curr[seg] !== 'object') curr[seg] = {};
-                        curr = curr[seg];
-                    }
-                }
-            });
-
-            const convertToArray = (obj: any): any => {
-                if (obj === null || typeof obj !== 'object') return obj;
-                const keys = Object.keys(obj);
-                const isAllNumeric = keys.length > 0 && keys.every(k => /^\d+$/.test(k));
-                if (isAllNumeric) {
-                    const sortedKeys = keys.map(Number).sort((a,b) => a-b);
-                    const minKey = sortedKeys[0];
-                    const arr: any[] = [];
-                    keys.forEach(k => {
-                        const index = parseInt(k, 10);
-                        const arrayIdx = minKey === 1 ? index - 1 : index;
-                        if (arrayIdx >= 0) arr[arrayIdx] = convertToArray(obj[k]);
-                    });
-                    return arr;
-                }
-                Object.keys(obj).forEach(k => { obj[k] = convertToArray(obj[k]); });
-                return obj;
-            };
-
-            const finalData = convertToArray(data);
+            const [, includePrefixStr] = (extraParam || '').split('|');
+            const includePrefix = alreadyStripped ? true : (includePrefixStr !== 'false');
+            const finalData = this.buildHierarchicalJson(maskedVars, includePrefix);
             return JSON.stringify(finalData, null, 2) + '\n';
         }
 

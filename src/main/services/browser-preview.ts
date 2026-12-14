@@ -9,9 +9,12 @@ export function openInBrowserWithLocalServer(content: string, contentType: strin
     if (process.env.ENV_VARS_TEST_MODE === '1') {
         return;
     }
+    const headerContentType = (contentType.startsWith('text/') || contentType === 'application/json') && !contentType.includes('charset=')
+        ? `${contentType}; charset=utf-8`
+        : contentType;
     const server = http.createServer((_req: any, res: any) => {
         res.writeHead(200, { 
-            'Content-Type': contentType,
+            'Content-Type': headerContentType,
             'Content-Disposition': `inline; filename="${filename}"`,
             'Access-Control-Allow-Origin': '*'
         });

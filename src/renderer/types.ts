@@ -5,7 +5,7 @@ export interface ElectronAPI {
     updateEnvVar: (name: string, value: string, oldName?: string, isSystem?: boolean) => Promise<{ success: boolean; error?: string }>;
     deleteEnvVar: (name: string, isSystem?: boolean) => Promise<{ success: boolean; error?: string }>;
     deleteVars: (names: string[], isSystem?: boolean) => Promise<{ success: boolean; count: number; error?: string }>;
-    exportEnvVars: (vars: any[], format: string, isMasked: boolean, mode?: string, extraParam?: string, action?: string, excludeProtected?: boolean, maskBlank?: boolean) => Promise<{ success: boolean; filePath?: string; error?: string }>;
+    exportEnvVars: (vars: any[], format: string, isMasked: boolean, mode?: string, extraParam?: string, action?: string, excludeProtected?: boolean, maskBlank?: boolean, stripPrefix?: boolean) => Promise<{ success: boolean; filePath?: string; error?: string }>;
     importEnvVars: (separator?: string) => Promise<{ success: boolean; vars?: EnvVar[]; error?: string }>;
     getProtectedVars: () => Promise<string[]>;
     toggleProtectedVar: (name: string) => Promise<{ success: boolean; isProtected: boolean; error?: string }>;
@@ -30,19 +30,24 @@ export interface ElectronAPI {
     deleteHistoryByDay: (dayISO: string) => Promise<{ success: boolean; count: number; error?: string }>;
     getOsVars: () => Promise<Record<string, Record<string, string>>>;
     getAppVersion: () => Promise<string>;
-    checkForUpdates: () => Promise<{ success: boolean; status?: string; error?: string }>;
+    getLastUpdateStatus: () => Promise<UpdateStatusPayload | null>;
+    checkForUpdates: () => Promise<{ success: boolean; status?: string; latestVersion?: string; currentVersion?: string; message?: string; error?: string }>;
     downloadUpdate: () => Promise<{ success: boolean; error?: string }>;
     installUpdate: () => Promise<{ success: boolean }>;
-    onUpdateStatus: (callback: (payload: {
-        status: 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
-        currentVersion: string;
-        latestVersion?: string;
-        downloadUrl?: string;
-        canAutoInstall?: boolean;
-        percent?: number;
-        message?: string;
-    }) => void) => void;
+    onUpdateStatus: (callback: (payload: UpdateStatusPayload) => void) => void;
     onEnvUpdated: (callback: (...args: any[]) => void) => void;
+}
+
+export interface UpdateStatusPayload {
+    status: 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
+    currentVersion: string;
+    latestVersion?: string;
+    releaseNotes?: string;
+    downloadUrl?: string;
+    canAutoInstall?: boolean;
+    percent?: number;
+    message?: string;
+    checkedAt?: string;
 }
 
 export interface OsInfo {
